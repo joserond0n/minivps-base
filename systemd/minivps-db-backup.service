@@ -1,0 +1,14 @@
+[Unit]
+Description=Mini-VPS — respaldo de bases de datos
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/db-backup.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+# Un respaldo no debe tumbar el servicio que respalda.
+CPUQuota=50%
+TimeoutStartSec=3600

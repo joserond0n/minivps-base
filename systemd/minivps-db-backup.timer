@@ -1,0 +1,11 @@
+[Unit]
+Description=Mini-VPS — respaldo diario de bases de datos
+Requires=minivps-db-backup.service
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=900
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,40 @@
+# Manifiesto del hub: todo lo que se hornea en la imagen.
+# Formato: <tipo> <nombre>      (comentarios con #)
+# Se instala en build; el despliegue no descarga nada.
+
+# ── Parsers ──────────────────────────────────────────────────────────────────
+parsers crowdsecurity/nginx-logs
+parsers crowdsecurity/syslog-logs
+parsers crowdsecurity/http-logs
+parsers crowdsecurity/cri-logs
+parsers crowdsecurity/docker-logs
+parsers crowdsecurity/dovecot-logs
+parsers crowdsecurity/iptables-logs
+parsers crowdsecurity/appsec-logs
+parsers hitech95/nginx-mail-logs
+parsers andreasbrett/webmin-logs
+
+# ── Colecciones ──────────────────────────────────────────────────────────────
+collections crowdsecurity/nginx
+collections crowdsecurity/sshd
+collections crowdsecurity/base-http-scenarios
+collections crowdsecurity/http-cve
+collections crowdsecurity/http-dos
+collections crowdsecurity/postfix
+collections crowdsecurity/dovecot
+collections crowdsecurity/pgsql
+collections crowdsecurity/modsecurity
+collections crowdsecurity/nextcloud
+collections crowdsecurity/iptables
+collections crowdsecurity/home-assistant
+collections crowdsecurity/appsec-crs
+collections crowdsecurity/appsec-virtual-patching
+collections crowdsecurity/appsec-generic-rules
+collections openappsec/openappsec
+
+# ── Escenarios sueltos ────────────────────────────────────────────────────────
+scenarios crowdsecurity/nginx-req-limit-exceeded
+scenarios crowdsecurity/dovecot-spam
+scenarios crowdsecurity/ssh-bf
+scenarios crowdsecurity/postfix-spam
+scenarios andreasbrett/webmin-bf

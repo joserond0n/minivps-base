@@ -1,0 +1,15 @@
+[Unit]
+Description=Mini-VPS WAF — aprovisionamiento local del primer arranque (offline)
+After=crowdsec.service nginx.service
+Wants=crowdsec.service
+ConditionPathExists=!/var/lib/minivps/.provisioned
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/minivps/first-boot.env
+ExecStart=/usr/local/bin/first-boot.sh
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target

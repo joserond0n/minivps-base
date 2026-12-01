@@ -1,0 +1,41 @@
+# Modo AISLADO (bridge): para pruebas y para hosts compartidos.
+# No tienes «todos los puertos», pero UFW NO toca el cortafuegos del host.
+# Se publican los puertos que se declaren; añadir un rango y recrear.
+services:
+  minivps:
+    image: ${IMAGE_REF:-ghcr.io/joserond0n/minivps-base:latest}
+    container_name: minivps-bridge
+    restart: unless-stopped
+    privileged: true
+    cgroup: host
+    stop_signal: SIGRTMIN+3
+    tmpfs:
+      - /run
+      - /run/lock
+    ports:
+      - "80:80"
+      - "443:443"
+      - "2222:22"
+      # Rangos si de verdad necesitas muchos puertos (cada rango es una regla DNAT):
+      # - "3000-3010:3000-3010"
+    environment:
+      UFW_ENABLE: "0"          # el filtrado lo hace el host; UFW aquí solo estorba
+      CAPTCHA_PROVIDER: ${CAPTCHA_PROVIDER:-}
+      SITE_KEY: ${SITE_KEY:-}
+      SECRET_KEY: ${SECRET_KEY:-}
+      REALIP_TRUSTED: ${REALIP_TRUSTED:-172.17.0.0/16}
+      REALIP_HEADER: ${REALIP_HEADER:-X-Forwarded-For}
+      BRAND_NAME: ${BRAND_NAME:-AR Multiservices Int.}
+    volumes:
+      - crowdsec-data:/var/lib/crowdsec/data
+      - nginx-tls:/etc/nginx/tls
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+
+volumes:
+  crowdsec-data:
+  nginx-tls:

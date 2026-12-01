@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# preflight_publish.sh — gate previo a publicar el repositorio.
+# No publica nada: comprueba que lo publicado será defendible.
+set -uo pipefail
+fail=0
+ok()   { printf '  \033[32mOK\033[0m   %s\n' "$*"; }
+bad()  { printf '  \033[31mFALLA\033[0m %s\n' "$*"; fail=$((fail+1)); }
+warn() { printf '  \033[33mAVISO\033[0m %s\n' "$*"; }
+
+echo "== 1. Documentación obligatoria =="
+for f in README.md SECURITY.md CHANGELOG.md CONTRIBUTING.md NOTICE.md \
+         docs/threat-model.md docs/deployment/README.md docs/operations/RUNBOOK.md \
+         docs/lab/LAB_ARCHITECTURE.md docs/lab/LAST_TEST_REPORT.md docs/AI_ASSISTANCE.md; do
+    [ -s "$f" ] && ok "$f" || bad "$f ausente o vacío"
+done
+[ -d docs/adr ] && [ "$(ls -1 docs/adr/*.md 2>/dev/null | wc -l)" -ge 3 ] \
+    && ok "docs/adr (>=3)" || bad "docs/adr incompleto"
+
+echo "== 2. Higiene de secretos =="
+if command -v gitleaks >/dev/null; then
+    if gitleaks detect --no-banner --redact -s . >/dev/null 2>&1; then ok "gitleaks sin hallazgos"
+    else bad "gitleaks encontró secretos"; fi
+else
+    warn "gitleaks no instalado: no se puede verificar (instalar antes de publicar)"
+fi
+# Patrones que nunca deben aparecer: claves de captcha con valor
+if grep -rInE "SECRET_KEY=[A-Za-z0-9_-]{20,}|6L[0-9A-Za-z_-]{30,}" --include='*' . 2>/dev/null | grep -v '\.git/' | head -3 | grep -q .; then
+    bad "posible clave de captcha en el árbol"
+else
+    ok "sin claves de captcha en el árbol"
+fi
+[ -f .env ] && bad ".env presente en el árbol de trabajo (debe estar ignorado y no versionarse)" || ok "sin .env"
+if grep -q '^REALIP_TRUSTED=0\.0\.0\.0/0' .env.example 2>/dev/null; then
+    bad "REALIP_TRUSTED=0.0.0.0/0 en el ejemplo (permite spoofing)"
+else
+    ok "REALIP_TRUSTED sin comodín inseguro"
+fi
+
+echo "== 3. Artefactos =="
+for f in Dockerfile docker-compose.yml scripts/first-boot.sh scripts/vps-add-service \
+         scripts/hub-manifest.txt scripts/disable-console.py templates/nginx.conf \
+         templates/site.conf.tpl templates/acquis-appsec.yaml systemd/minivps-first-boot.service; do
+    [ -s "$f" ] && ok "$f" || bad "$f ausente"
+done
+bash -n scripts/first-boot.sh 2>/dev/null && ok "first-boot.sh sintaxis" || bad "first-boot.sh sintaxis"
+bash -n scripts/vps-add-service 2>/dev/null && ok "vps-add-service sintaxis" || bad "vps-add-service sintaxis"
+python3 -c "import yaml,sys; yaml.safe_load(open('templates/acquis-appsec.yaml'))" 2>/dev/null \
+    && ok "acquis-appsec.yaml es YAML válido" || bad "acquis-appsec.yaml inválido"
+
+echo "== 4. Evidencias de laboratorio =="
+if grep -qE "EXIT=0|403|200" docs/lab/LAST_TEST_REPORT.md 2>/dev/null; then
+    ok "informe de pruebas con resultados"
+else
+    bad "el informe de pruebas no tiene resultados medidos"
+fi
+
+echo
+if [ "$fail" -eq 0 ]; then
+    echo "RESULTADO: listo para publicar"
+    exit 0
+else
+    echo "RESULTADO: $fail problema(s) — NO publicar"
+    exit 1
+fi

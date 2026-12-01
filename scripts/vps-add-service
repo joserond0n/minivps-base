@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# vps-add-service — publica un servicio interno detrás de nginx con TLS y WAF.
+#
+#   vps-add-service odoo --upstream 127.0.0.1:9800 --domain erp.cliente.com --max-body 256m
+#   vps-add-service api  --upstream 10.0.0.5:8080 --domain api.cliente.com --no-tls
+#
+# Genera /etc/nginx/sites-available/<nombre>.conf desde la plantilla, lo enlaza en
+# sites-enabled, crea certificado autofirmado si no hay ninguno, valida y recarga.
+# El certificado de Let's Encrypt se emite aparte con cert.sh (HTTP-01 prioritario).
+set -euo pipefail
+
+NAME=""; UPSTREAM=""; DOMAIN=""; MAXBODY="64m"; TLS=1
+TPL="${TPL:-/usr/local/share/minivps/site.conf.tpl}"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --upstream) UPSTREAM="${2:-}"; shift 2 ;;
+        --domain)   DOMAIN="${2:-}";   shift 2 ;;
+        --max-body) MAXBODY="${2:-}";  shift 2 ;;
+        --no-tls)   TLS=0; shift ;;
+        -h|--help)  sed -n '2,10p' "$0"; exit 0 ;;
+        -*) echo "opción desconocida: $1" >&2; exit 2 ;;
+        *)  NAME="$1"; shift ;;
+    esac
+done
+
+[ -n "$NAME" ] || { echo "falta el nombre del servicio" >&2; exit 2; }
+[ -n "$UPSTREAM" ] || { echo "falta --upstream host:puerto" >&2; exit 2; }
+[ -n "$DOMAIN" ] || DOMAIN="${NAME}.localhost"
+[ -f "$TPL" ] || { echo "no existe la plantilla $TPL" >&2; exit 2; }
+
+SA=/etc/nginx/sites-available/$NAME.conf
+SE=/etc/nginx/sites-enabled/$NAME.conf
+mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/tls /var/www/html
+
+sed -e "s|__NAME__|$NAME|g" -e "s|__DOMAIN__|$DOMAIN|g" \
+    -e "s|__UPSTREAM__|$UPSTREAM|g" -e "s|__MAXBODY__|$MAXBODY|g" "$TPL" > "$SA"
+
+if [ "$TLS" = "1" ] && [ ! -s "/etc/nginx/tls/$NAME.crt" ]; then
+    echo "[vps] generando certificado autofirmado para $DOMAIN"
+    openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes \
+        -keyout "/etc/nginx/tls/$NAME.key" -out "/etc/nginx/tls/$NAME.crt" \
+        -subj "/CN=$DOMAIN" -addext "subjectAltName=DNS:$DOMAIN" >/dev/null 2>&1
+    chmod 0600 "/etc/nginx/tls/$NAME.key"
+fi
+
+[ -L "$SE" ] || ln -s "$SA" "$SE"
+
+if ! nginx -t 2>/tmp/nginx-t.err; then
+    echo "[vps] nginx rechaza la configuración:" >&2
+    cat /tmp/nginx-t.err >&2
+    rm -f "$SE"
+    exit 1
+fi
+systemctl reload nginx 2>/dev/null || service nginx reload
+
+echo "[vps] publicado: https://$DOMAIN -> $UPSTREAM"
+echo "[vps] certificado de Let's Encrypt (HTTP-01, sin token DNS):"
+echo "      cert.sh issue $DOMAIN   # requiere que $DOMAIN resuelva aquí y el 80 llegue desde Internet"

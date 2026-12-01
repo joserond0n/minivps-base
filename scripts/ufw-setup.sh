@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# ufw-setup.sh — cortafuegos interno del Mini-VPS (host networking).
+#
+# ADVERTENCIA: con network_mode: host, este script escribe en el cortafuegos DEL HOST.
+# Un error aquí puede dejar el equipo sin acceso. Por eso hay una regla de «hombre
+# muerto» obligatoria antes de habilitar, y el script se niega a seguir si no existe.
+#
+#   UFW_ADMIN_IP=203.0.113.10    IP de administración (SSH) — recomendada
+#   UFW_SSH_PORT=22              puerto SSH del propio VPS
+#   UFW_EXTRA_PORTS="3000,8080"  puertos TCP extra a abrir
+set -euo pipefail
+
+MARKER=/var/lib/minivps/.ufw-configured
+SSH_PORT="${UFW_SSH_PORT:-22}"
+ADMIN_IP="${UFW_ADMIN_IP:-}"
+EXTRA="${UFW_EXTRA_PORTS:-}"
+log() { printf '[ufw] %s\n' "$*"; }
+die() { printf '[ufw] ERROR: %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" = "0" ] || die "root requerido"
+command -v ufw >/dev/null || die "ufw no está instalado"
+[ -f "$MARKER" ] && { log "ya configurado"; exit 0; }
+
+# ── 1. Regla de hombre muerto ANTES de habilitar ────────────────────────────
+if [ -n "$ADMIN_IP" ]; then
+    log "permitiendo administración desde $ADMIN_IP"
+    ufw allow proto tcp from "$ADMIN_IP" to any port "$SSH_PORT" comment 'admin ssh' >/dev/null
+else
+    log "AVISO: sin UFW_ADMIN_IP; se abre SSH ($SSH_PORT/tcp) a cualquiera para no perder acceso"
+    ufw allow proto tcp from any to any port "$SSH_PORT" comment 'ssh temporal' >/dev/null
+fi
+
+# ── 2. Políticas por defecto ─────────────────────────────────────────────────
+ufw --force default deny incoming  >/dev/null
+ufw --force default allow outgoing >/dev/null
+
+# ── 3. Servicios web (los únicos que pasan por el WAF) ───────────────────────
+ufw allow 80/tcp  comment 'nginx http'  >/dev/null
+ufw allow 443/tcp comment 'nginx https' >/dev/null
+
+# ── 4. Puertos extra declarados ──────────────────────────────────────────────
+if [ -n "$EXTRA" ]; then
+    for p in ${EXTRA//,/ }; do
+        ufw allow "$p"/tcp comment 'servicio' >/dev/null
+        log "abierto $p/tcp"
+    done
+fi
+
+# ── 5. Habilitar ────────────────────────────────────────────────────────────
+ufw --force enable >/dev/null
+systemctl enable ufw >/dev/null 2>&1 || true
+touch "$MARKER"
+
+log "activo. Reglas:"
+ufw status numbered | sed 's/^/    /'
+log "RECORDATORIO: con host networking esto es el cortafuegos del HOST, no del contenedor."
+exit 0

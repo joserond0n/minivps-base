@@ -1,0 +1,51 @@
+# Mini-VPS BASE — modo «todo el host»: red del host, todos los puertos TCP/UDP.
+#
+# ⚠️  Con network_mode: host, UFW dentro del contenedor escribe en el cortafuegos
+#     del HOST y el firewall bouncer de CrowdSec actúa sobre el host.
+#     Usar SOLO en host/VM dedicada. Fija UFW_ADMIN_IP antes de habilitar.
+services:
+  minivps:
+    image: ${IMAGE_REF:-ghcr.io/joserond0n/minivps-base:latest}
+    container_name: minivps
+    restart: unless-stopped
+
+    network_mode: host          # sin NAT: todos los puertos llegan; filtra UFW
+    privileged: true            # systemd como PID 1 (medido: sin esto sale 255)
+    cgroup: host
+    stop_signal: SIGRTMIN+3
+    tmpfs:
+      - /run
+      - /run/lock
+
+    environment:
+      UFW_ENABLE: ${UFW_ENABLE:-1}
+      UFW_ADMIN_IP: ${UFW_ADMIN_IP:-}
+      UFW_SSH_PORT: ${UFW_SSH_PORT:-22}
+      UFW_EXTRA_PORTS: ${UFW_EXTRA_PORTS:-}
+      CAPTCHA_PROVIDER: ${CAPTCHA_PROVIDER:-}
+      SITE_KEY: ${SITE_KEY:-}
+      SECRET_KEY: ${SECRET_KEY:-}
+      REALIP_TRUSTED: ${REALIP_TRUSTED:-}
+      REALIP_HEADER: ${REALIP_HEADER:-X-Forwarded-For}
+      BRAND_NAME: ${BRAND_NAME:-AR Multiservices Int.}
+
+    volumes:
+      - crowdsec-data:/var/lib/crowdsec/data
+      - nginx-tls:/etc/nginx/tls
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
+volumes:
+  crowdsec-data:
+  nginx-tls:

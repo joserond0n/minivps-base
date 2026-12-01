@@ -1,0 +1,14 @@
+[Unit]
+Description=Mini-VPS — cortafuegos UFW (primera vez)
+After=network.target
+ConditionPathExists=!/var/lib/minivps/.ufw-configured
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=-/etc/minivps/ufw.env
+ExecStart=/usr/local/bin/ufw-setup.sh
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

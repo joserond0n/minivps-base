@@ -1,0 +1,23 @@
+# Secretos y estado local — nunca al repositorio
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+!templates/*.crt
+
+# Build y caché
+*.log
+/tmp/
+/.cache/
+
+# Entorno
+.venv/
+__pycache__/
+*.pyc
+
+# Editores
+.vscode/
+.idea/
+*.swp
