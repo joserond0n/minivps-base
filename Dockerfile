@@ -37,6 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         openssl nftables procps iproute2 tar gzip \
         python3 openssh-server ufw \
         postgresql-client default-mysql-client zstd \
+        build-essential lua5.1-dev liblua5.1-0-dev python3-yaml \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* \
     && rm -f /etc/nginx/sites-enabled/default
 
@@ -63,8 +64,7 @@ RUN cscli hub update >/dev/null 2>&1 || true \
 
 # ── 4b. Sin enrolamiento en la nube (si no, muere sin red) ──────────────────
 COPY scripts/disable-console.py /usr/local/bin/disable-console.py
-RUN apt-get install -y --no-install-recommends python3-yaml >/dev/null 2>&1; \
-    cscli console disable >/dev/null 2>&1 || true; \
+RUN cscli console disable >/dev/null 2>&1 || true; \
     python3 /usr/local/bin/disable-console.py; \
     rm -f /etc/crowdsec/online_api_credentials.yaml
 
@@ -114,7 +114,7 @@ RUN mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/tls 
 RUN if [ "$FREEZE" = "1" ]; then \
         apt-mark hold $(dpkg-query -W -f='${Package}\n' | grep -v '^$' | tr '\n' ' ') >/dev/null 2>&1 || true; \
     fi \
- && apt-get purge -y --auto-remove python3-yaml >/dev/null 2>&1 || true \
+ && apt-get purge -y python3-yaml build-essential lua5.1-dev liblua5.1-0-dev >/dev/null 2>&1 || true \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /tmp/* /root/.cache \
            /usr/share/doc/* /usr/share/man/* /usr/share/locale/* \
