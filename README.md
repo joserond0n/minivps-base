@@ -73,6 +73,36 @@ docker exec minivps sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication
 No hace falta reiniciar: `sshd` relee `authorized_keys` en cada intento. Nunca pegues la
 clave **privada** (el fichero sin `.pub`) ni un PEM.
 
+### Alternativa: entrar con contraseña de root (opt-in, no recomendado)
+
+Si necesitas administrar sin clave (por ejemplo desde un equipo ajeno), habilítalo de
+forma explícita. **No** viene activado en la imagen.
+
+```bash
+# .env
+SSH_ALLOW_PASSWORD=1
+SSH_ROOT_PASSWORD=<contraseña larga; genérala con: openssl rand -base64 24>
+```
+
+```bash
+docker compose up -d --force-recreate
+docker exec minivps sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication)'
+# permitrootlogin yes · passwordauthentication yes
+ssh -p 9809 root@<ip-del-servidor>
+```
+
+Sin dejar la contraseña en el entorno (mejor):
+
+```bash
+docker exec -it minivps passwd root      # la pide dos veces, no queda en el historial
+docker exec minivps sh -c 'sed -i "s/^PermitRootLogin.*/PermitRootLogin yes/;s/^PasswordAuthentication.*/PasswordAuthentication yes/" /etc/ssh/sshd_config.d/10-minivps.conf && sshd -t && systemctl restart ssh'
+```
+
+Riesgo: `root` por contraseña en un puerto expuesto es objetivo de fuerza bruta. Usa una
+contraseña larga, limita el puerto por IP en el cortafuegos del host y ten presente que
+CrowdSec mitiga pero no elimina el riesgo. Ver
+[ADR-0006](docs/adr/0006-ssh-contrasena-opt-in.md) y `SECURITY.md`.
+
 ## Inactivar y reactivar un sitio
 
 ```bash

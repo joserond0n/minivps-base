@@ -26,6 +26,8 @@ services:
       REALIP_TRUSTED: ${REALIP_TRUSTED:-172.17.0.0/16}
       REALIP_HEADER: ${REALIP_HEADER:-X-Forwarded-For}
       BRAND_NAME: ${BRAND_NAME:-AR Multiservices Int.}
+      SSH_ALLOW_PASSWORD: ${SSH_ALLOW_PASSWORD:-0}
+      SSH_ROOT_PASSWORD: ${SSH_ROOT_PASSWORD:-}
     volumes:
       - crowdsec-data:/var/lib/crowdsec/data
       - nginx-tls:/etc/nginx/tls

@@ -28,6 +28,11 @@ pasos de reproducción y impacto. Respuesta objetivo: 72 h.
 5. **`APPSEC_FAILURE_ACTION=passthrough`**: si el motor AppSec cae, el sitio sigue sirviendo
    **sin inspección**. Es una decisión de disponibilidad sobre seguridad; si tu requisito es
    el contrario, cámbialo a `deny` y asume que un fallo del motor tumba el sitio.
+6. **SSH**: de fábrica solo clave pública (`root` con contraseña bloqueada). Con
+   `SSH_ALLOW_PASSWORD=1` + `SSH_ROOT_PASSWORD` se habilita contraseña para `root`
+   (ADR-0006). Eso convierte el puerto 22 en objetivo de fuerza bruta: contraseña larga
+   generada, puerto restringido por IP en el cortafuegos del host y, si es posible, clave
+   en lugar de contraseña. Las variables de compose se ven con `docker inspect`.
 
 ## Controles en el pipeline
 
