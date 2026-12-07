@@ -33,6 +33,10 @@ pasos de reproducción y impacto. Respuesta objetivo: 72 h.
    (ADR-0006). Eso convierte el puerto 22 en objetivo de fuerza bruta: contraseña larga
    generada, puerto restringido por IP en el cortafuegos del host y, si es posible, clave
    en lugar de contraseña. Las variables de compose se ven con `docker inspect`.
+7. **Webmin (10000)**: panel con TLS propio, fuera del WAF y con autenticación por PAM
+   (contraseña de `root`). Webmin ha tenido CVE de ejecución remota; se publica porque es
+   el panel elegido. Mitigación obligatoria: `UFW_ADMIN_IP` para limitar el origen,
+   contraseña larga y, si se puede, no exponerlo fuera de una VPN. Ver ADR-0007.
 
 ## Controles en el pipeline
 

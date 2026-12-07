@@ -2,6 +2,28 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.3.0] — 2026-12-07
+
+### Añadido
+
+- **Webmin incluido y habilitado, escuchando en el puerto 10000** (`ssl=1` en
+  `miniserv.conf`, `EXPOSE … 10000`, `webmin.service` enabled). Se instala en la capa del
+  build donde `systemctl` es un stub, porque su `postinst` lo invoca y sin systemd como
+  PID 1 el `dpkg` fallaría.
+- `docker-compose.bridge.yml` publica `10000:10000`; en `network_mode: host` el puerto ya
+  está accesible.
+- `ufw-setup.sh` abre 10000 **restringido a `UFW_ADMIN_IP`** cuando está definida; si no,
+  lo abre dejando el aviso en el log. Sin esa regla, un despliegue con UFW habría dejado
+  Webmin inalcanzable.
+- ADR-0007 con el riesgo aceptado y las mitigaciones (contraseña larga, origen restringido,
+  colecciones de webmin en CrowdSec, VPN si es posible).
+
+### Notas de seguridad
+
+- Webmin no pasa por nginx ni por el WAF: tiene su propio TLS y su propio servidor.
+- La contraseña de `root` sigue bloqueada de fábrica; para entrar en Webmin hay que fijarla
+  (`SSH_ROOT_PASSWORD` o `docker exec -it minivps passwd root`).
+
 ## [1.2.0] — 2026-12-07
 
 ### Añadido
