@@ -123,6 +123,44 @@ Ojo con la trampa de sshd: **usa el primer valor** de cada directiva y lee
 `sshd_config.d/*.conf` en orden alfabético, así que un `99-*.conf` **no** sobrescribe a
 `10-minivps.conf`. Edita el 10- o usa un prefijo menor.
 
+## Publicar todos los puertos en `0.0.0.0` (acceso desde cualquier origen)
+
+Por defecto `docker-compose.bridge.yml` publica los cuatro puertos en todas las
+interfaces. El resultado esperado de `docker ps` es exactamente:
+
+```
+0.0.0.0:80->80/tcp, [::]:80->80/tcp,
+0.0.0.0:443->443/tcp, [::]:443->443/tcp,
+0.0.0.0:9809->22/tcp, [::]:9809->22/tcp,
+0.0.0.0:10000->10000/tcp, [::]:10000->10000/tcp
+```
+
+Si falta el 10000 (o cualquier otro), el puerto **no está publicado** en ese contenedor: no
+es un problema de Webmin ni del cortafuegos. Se corrige publicándolo.
+
+```bash
+# docker run equivalente, con los cuatro puertos
+docker run -d --name minivps --restart unless-stopped \
+  --privileged --cgroupns=host \
+  -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
+  -p 80:80 -p 443:443 -p 9809:22 -p 10000:10000 \
+  -e UFW_ENABLE=0 \
+  ghcr.io/joserond0n/minivps-base:latest
+```
+
+Para añadir el 10000 a un contenedor que ya corre hay que **recrearlo** (las publicaciones
+de puertos no se cambian en caliente):
+
+```bash
+docker compose up -d --force-recreate     # con la sección ports actualizada
+docker ps --format '{{.Names}} {{.Ports}}' | grep 10000
+```
+
+Ojo con el cortafuegos interior: si `UFW_ENABLE=1` y defines `UFW_ADMIN_IP`, el 22 y el 10000
+quedan **restringidos a esa IP** aunque Docker los publique en 0.0.0.0. Para acceso desde
+cualquier origen, deja `UFW_ADMIN_IP` vacía (o `UFW_ENABLE=0`) y filtra en el host si hace
+falta.
+
 ## Inactivar y reactivar un sitio
 
 ```bash

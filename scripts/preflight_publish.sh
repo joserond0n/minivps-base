@@ -79,6 +79,10 @@ grep -q 'port=10000' Dockerfile \
     && ok "miniserv fijado en 10000" || bad "miniserv sin port=10000"
 grep -q '10000' scripts/ufw-setup.sh \
     && ok "ufw contempla 10000" || bad "ufw no abre 10000 (webmin inalcanzable)"
+grep -q '"10000:10000"' docker-compose.bridge.yml \
+    && ok "compose publica 10000 en 0.0.0.0" || bad "compose sin 10000:10000 (no aparece en docker ps)"
+grep -q '"9809:22"' docker-compose.bridge.yml \
+    && ok "compose publica SSH en 9809" || bad "compose sin 9809:22"
 
 echo "== 4. Evidencias de laboratorio =="
 if grep -qE "EXIT=0|403|200" docs/lab/LAST_TEST_REPORT.md 2>/dev/null; then

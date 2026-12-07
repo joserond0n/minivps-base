@@ -2,6 +2,18 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.3.2] — 2026-12-07
+
+### Corregido
+
+- **El 10000 no aparecía en `docker ps`.** `docker-compose.bridge.yml` no publicaba el puerto
+  de Webmin, así que el panel escuchaba dentro del contenedor y era inalcanzable desde fuera
+  (`0.0.0.0:10000->10000/tcp` no existía). Se publica, y el SSH del contenedor pasa de
+  `2222` a **`9809`** para que el mapeo sea el mismo que en el resto de servidores.
+- Documentado el `docker run` equivalente con los cuatro puertos y la diferencia entre
+  *publicar* el puerto y *abrirlo en el UFW interior*: con `UFW_ENABLE=1` y `UFW_ADMIN_IP`
+  definida, 22 y 10000 quedan restringidos a esa IP aunque Docker los publique en 0.0.0.0.
+
 ## [1.3.1] — 2026-12-07
 
 ### Corregido
