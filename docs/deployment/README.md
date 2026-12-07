@@ -36,11 +36,27 @@ escribe la configuración (captcha, AppSec, `real_ip`), aplica la marca y recarg
 ## 3. Verificar
 
 ```bash
-docker exec minivps-base systemctl is-system-running      # running
-docker exec minivps-base systemctl is-active crowdsec crowdsec-firewall-bouncer nginx
-curl -fsS http://127.0.0.1/nginx-health                   # ok
-docker exec minivps-base cscli collections list | tail -3
-docker exec minivps-base cscli bouncers list              # nginx-bouncer con clave
+docker exec minivps systemctl is-system-running            # running
+docker exec minivps systemctl is-active ssh nginx crowdsec crowdsec-firewall-bouncer
+curl -fsS http://127.0.0.1/nginx-health                    # ok
+docker exec minivps cscli collections list | tail -3
+docker exec minivps cscli bouncers list                    # nginx-bouncer con clave
+```
+
+Nota: **no existe** la unidad `crowdsec-nginx-bouncer`. El bouncer de nginx es Lua y vive
+dentro de nginx (`/etc/nginx/conf.d/crowdsec_nginx.conf`); se comprueba con el bloqueo
+real, no con `systemctl is-active`.
+
+## 3b. Comprobar que las variables del `.env` llegaron de verdad
+
+`systemd` no hereda el entorno del PID 1: la imagen usa `PassEnvironment=` en sus
+unidades. Si esa lista se rompe, todo sigue «funcionando» con valores por defecto. Con
+`REALIP_TRUSTED` declarado:
+
+```bash
+docker exec minivps systemctl show minivps-first-boot -p Environment   # debe listar la variable
+docker exec minivps cat /etc/nginx/realip.d/realip.conf               # debe existir
+docker exec minivps journalctl -u minivps-first-boot | grep 'real_ip:'
 ```
 
 ## 4. Publicar un sitio
@@ -53,9 +69,70 @@ docker exec -it minivps-base vps-add-service erp \
 Certificado de Let's Encrypt (HTTP-01, sin token DNS):
 
 ```bash
-docker exec -it minivps-base cert.sh issue erp.cliente.com
+docker exec -it minivps cert.sh issue erp.cliente.com
 # requisito: el dominio resuelve aquí y el 80 es alcanzable desde Internet
 ```
+
+Inactivar, reactivar o eliminar el sitio:
+
+```bash
+docker exec -it minivps vps-del-service erp             # inactiva (deja el fichero)
+docker exec -it minivps vps-del-service erp --enable    # reactiva
+docker exec -it minivps vps-del-service erp --purge     # elimina sitio y certificado
+docker exec -it minivps vps-del-service --list
+```
+
+Equivalente manual: `rm -f /etc/nginx/sites-enabled/<n>.conf && nginx -t && systemctl
+reload nginx`. **Siempre `nginx -t` antes de recargar**: si falla, `reload` no aplica nada
+pero el cambio queda en disco y el próximo reinicio no arranca.
+
+## 4b. Proxy TCP (`/etc/nginx/stream.d/`)
+
+El módulo `stream` viene instalado y `nginx.conf` incluye `/etc/nginx/stream.d/*.conf`
+dentro de un bloque `stream{}`. El bloque está vacío: no abre ningún puerto.
+
+```bash
+docker exec -it minivps cp /etc/nginx/stream.d/postgres.conf.example \
+                           /etc/nginx/stream.d/postgres.conf
+docker exec -it minivps vi /etc/nginx/stream.d/postgres.conf   # allowlist + deny all
+docker exec -it minivps sh -c 'nginx -t && systemctl reload nginx'
+docker exec minivps ss -lnt | grep 3541
+docker exec minivps tail -5 /var/log/nginx/stream-access.log
+```
+
+Regla no negociable: todo fichero de `stream.d` termina en `deny all`. Publicar Postgres
+sin allowlist es un incidente.
+
+Módulos dinámicos: los paquetes cargan por `/etc/nginx/modules-enabled/*.conf`. Para un
+módulo propio, `load_module /etc/nginx/modules/<modulo>.so;` en un fichero de
+`modules-enabled/` (nunca repetir `lua_package_path` ni `lua_shared_dict`: el bouncer ya
+los declara y duplicarlos impide arrancar).
+
+## 4c. Despliegue desde la imagen publicada (sin clonar el repositorio)
+
+El repositorio es **público**: los compose se pueden bajar directos y no hace falta
+clonar nada.
+
+```bash
+mkdir -p /srv/minivps/keys && cd /srv/minivps
+curl -fsSLO https://raw.githubusercontent.com/joserond0n/minivps-base/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/joserond0n/minivps-base/main/docker-compose.bridge.yml
+curl -fsSL  https://raw.githubusercontent.com/joserond0n/minivps-base/main/.env.example -o .env
+chmod 600 .env
+printf '%s\n' "ssh-ed25519 AAAA... admin@mi-pc" >> keys/authorized_keys
+chmod 700 keys && chmod 600 keys/authorized_keys
+docker compose up -d
+```
+
+Errores típicos al desplegar **sin** el repositorio delante:
+
+| Error | Causa |
+|---|---|
+| `cp: cannot stat '.env.example'` | no estás en el directorio del repo: no hay `.env.example` local |
+| `unknown shorthand flag: 'd' in -d` | se rompió el `\` de continuación de línea; usa una sola línea o un script |
+| `curl: (22) ... 404` | pediste un fichero a un repo privado (`minivps-waf`); el público es `minivps-base` |
+| `Error response from daemon: No such container: ` | el nombre venía de una variable vacía porque el paso anterior falló |
+| `Permission denied (publickey)` | falta tu clave en `authorized_keys` (§2b del README) |
 
 ## 5. Rollback
 

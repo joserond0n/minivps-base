@@ -1,7 +1,128 @@
 # Informe de pruebas — último ciclo
 
-**Fecha:** 2026-12-01 · **Imagen:** `minivps-base:selftest` (918 MB, Ubuntu 24.04 + CrowdSec 1.8.2)
-**Comando reproducible:** ver `docs/lab/LAB_ARCHITECTURE.md` §«Cómo se prueba aquí».
+**Fecha:** 2026-12-07 · **Imagen:** `minivps-base:fix11` (1.41 GB, Ubuntu 24.04 + CrowdSec + nginx 1.24)
+**Host:** servidor de laboratorio (Docker 29.10.1, cgroup v2, 2 vCPU / 7 GB)
+
+Ciclo dedicado a verificar los arreglos de **1.1.0**: propagación de entorno a systemd,
+acceso SSH por clave y superficie nginx (`sites-enabled`, `stream.d`, módulos).
+
+## 1. Construcción
+
+| Paso | Resultado |
+|---|---|
+| `docker build --build-arg APPSEC_MODE=inband` | **exit 0** |
+| Errores de `dpkg` | 0 |
+| Tamaño de la imagen | 1.41 GB (incluye `libnginx-mod-stream` y el hub horneado) |
+
+## 2. Arranque (bridge + puertos altos, sin tocar el firewall del host)
+
+```
+docker run -d --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+  --tmpfs /run --tmpfs /run/lock -p 18080:80 -p 18443:443 -p 19809:22 \
+  -e REALIP_TRUSTED=203.0.113.0/24 -e BRAND_NAME=ARMultiservicesLab -e UFW_ENABLE=0
+
+estado: running / healthy        (~40 s)
+systemctl is-active ssh nginx crowdsec crowdsec-firewall-bouncer -> active active active active
+```
+
+`crowdsec-nginx-bouncer.service` **no existe** y no debe buscarse: el bouncer de nginx es
+Lua y vive dentro de nginx (`/etc/nginx/conf.d/crowdsec_nginx.conf`).
+
+## 3. Fix 1 — el entorno llega a las unidades systemd
+
+Antes (imagen publicada anterior): `/proc/1/environ` tenía `REALIP_TRUSTED`, la unidad no,
+y `realip.conf` nunca aparecía.
+
+Ahora:
+
+```
+$ docker exec N grep PassEnvironment /etc/systemd/system/minivps-first-boot.service
+PassEnvironment=BRAND_NAME CAPTCHA_PROVIDER SITE_KEY SECRET_KEY REALIP_TRUSTED REALIP_HEADER UFW_ENABLE
+
+$ docker exec N cat /etc/nginx/realip.d/realip.conf
+# Generado en el primer arranque — nunca 0.0.0.0/0: permite spoofing
+set_real_ip_from 203.0.113.0/24;
+real_ip_header X-Forwarded-For;
+real_ip_recursive on;
+
+$ docker exec N journalctl -u minivps-first-boot | grep 'real_ip:'
+[first-boot] real_ip: 203.0.113.0/24
+```
+
+**Corregido y verificado.** `systemctl show -p Environment` sale vacío y es correcto: las
+variables de `PassEnvironment` se inyectan al ejecutar, no aparecen en `Environment=`.
+
+## 4. Fix 2 — acceso SSH por clave
+
+| Caso | Resultado |
+|---|---|
+| Sin clave | `Permission denied (publickey)` |
+| Con clave en `/root/.ssh/authorized_keys` | `SSH_OK` · usuario `root` · Ubuntu 24.04.5 |
+| `sshd -T` | `permitrootlogin without-password` · `passwordauthentication no` |
+
+`sshd` relee `authorized_keys` en cada intento: no hace falta reiniciar ni recrear.
+
+## 5. Fix 3 — superficie nginx
+
+```
+$ docker exec N ls /usr/lib/nginx/modules/
+ndk_http_module.so  ngx_http_lua_module.so  ngx_stream_module.so
+
+$ docker exec N ls /etc/nginx/stream.d/
+postgres.conf.example
+
+$ docker exec N ss -lntH | grep 3541
+0.0.0.0:3541                     <- listener del stream.d de prueba
+$ docker exec N curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3541/   -> 200
+```
+
+Sitios publicados con `vps-add-service` y gestionados con `vps-del-service`:
+
+```
+vps-del-service --list          -> demo  activo     demo.local  443
+curl (site con proxy_pass)      -> 200
+vps-del-service demo            -> inactivo (nginx -t OK, reload OK)
+curl                            -> sin listener (000)
+vps-del-service demo --enable   -> activo
+curl                            -> 200
+```
+
+## 6. WAF: bouncer Lua y AppSec
+
+Con un site `proxy_pass` real y la IP del cliente (`172.17.0.1`, gateway del bridge):
+
+| Acción | Respuesta |
+|---|---|
+| Petición normal | **200** |
+| `cscli decisions add --ip 172.17.0.1 --duration 5m` + `systemctl reload nginx` | **403** (página «Access Limited - AR Multiservices Int.») |
+| `cscli decisions delete --ip 172.17.0.1` + reload | **200** |
+| SQLi `1' UNION SELECT 1,2--` | **403** |
+| XSS `<script>alert(1)</script>` | **403** |
+
+**Trampa medida (dos veces):** probar el WAF contra `/nginx-health` (o contra cualquier
+`location` con `return`) da **200 con el ban activo**. `return` se resuelve en la fase
+*rewrite*, antes de la fase *access* donde engancha `access_by_lua_block`. Hay que probar
+sobre un site que llegue a `proxy_pass`/contenido real. Un sitio que sirve con `return 200`
+no queda protegido por el bouncer.
+
+**Trampa 2:** `cscli decisions add|delete` se quedó colgado **3 minutos** al banear
+`127.0.0.1` con `crowdsec-firewall-bouncer` activo: nftables corta el loopback y con él el
+LAPI. En pruebas locales: detener el firewall bouncer, envolver `cscli` en `timeout 25` y
+volver a arrancarlo al final.
+
+## 7. Lo que NO se pudo verificar aquí
+
+- Emisión real de Let's Encrypt (sin dominio público).
+- Captcha contra Google/hCaptcha (requiere salida a Internet).
+- Build ARM64 (host sin `binfmt_misc`).
+- `network_mode: host`: deliberadamente no se probó en un host compartido, porque
+  `minivps-ufw.service` escribe el cortafuegos del host.
+
+---
+
+# Ciclo anterior — 2026-12-01 (imagen 1.0.0)
+
+**Imagen:** `minivps-base:selftest` (918 MB, Ubuntu 24.04 + CrowdSec 1.8.2)
 
 ## 1. Construcción (todo horneado, sin dependencias en el despliegue)
 

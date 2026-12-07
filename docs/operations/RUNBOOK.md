@@ -60,6 +60,48 @@ docker exec <ctr> cscli bouncers list
 | Ban no se aplica al instante | `CACHE_EXPIRATION=1` (minuto) | esperar o `systemctl reload nginx` |
 | Todas las IPs del log son `172.17.0.1` | puertos publicados por Docker | `REALIP_TRUSTED` con la red del bridge o `network_mode: host` |
 | Tras recrear el contenedor se pierden bans | sin volumen de datos | usar el volumen `crowdsec-data` |
+| Hay un ban activo pero `/nginx-health` sigue en **200** | la `location` usa `return 200`: eso se resuelve en la fase *rewrite* y **salta la fase access**, donde engancha el bouncer Lua | probar siempre contra un site con `proxy_pass`/contenido real, nunca contra `/nginx-health` ni contra el `return 301` |
+| `cscli decisions add/delete` se queda colgado | se baneó `127.0.0.1` con `crowdsec-firewall-bouncer` activo: nftables corta el loopback y con él el LAPI | `systemctl stop crowdsec-firewall-bouncer`, envolver `cscli` en `timeout 25`, y al terminar volver a arrancarlo |
+| `Permission denied (publickey)` al entrar por SSH | `root` sin contraseña y `authorized_keys` vacío (la imagen no acepta password) | registrar la clave: ver README §«Acceso SSH» |
+
+## Acceso SSH (solo clave)
+
+```bash
+docker exec minivps sh -c 'mkdir -p /root/.ssh && printf "%s\n" "ssh-ed25519 AAAA..." \
+  >> /root/.ssh/authorized_keys && chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys \
+  && chown -R root:root /root/.ssh'
+docker exec minivps sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication)'
+docker port minivps 22
+```
+
+`sshd` relee `authorized_keys` en cada intento: no hace falta reiniciar ni recrear.
+Si recreas el contenedor sin volumen para `/root/.ssh`, la clave se pierde.
+
+## Superficie nginx: publicar, inactivar, stream y módulos
+
+```bash
+# estado de los sitios
+docker exec minivps vps-del-service --list
+
+# inactivar / reactivar / eliminar (valida nginx -t y revierte si falla)
+docker exec minivps vps-del-service <sitio>
+docker exec minivps vps-del-service <sitio> --enable
+docker exec minivps vps-del-service <sitio> --purge
+
+# manual, equivalente
+docker exec minivps sh -c 'rm -f /etc/nginx/sites-enabled/<sitio>.conf && nginx -t && systemctl reload nginx'
+
+# proxy TCP
+docker exec -it minivps cp /etc/nginx/stream.d/postgres.conf.example /etc/nginx/stream.d/postgres.conf
+docker exec -it minivps sh -c 'nginx -t && systemctl reload nginx'
+docker exec minivps tail -3 /var/log/nginx/stream-access.log
+
+# modulos: los paquetes cargan por modules-enabled/*.conf
+docker exec minivps ls /etc/nginx/modules-enabled/
+```
+
+Nunca recargues sin `nginx -t`: un fichero inválido en `sites-enabled` deja el próximo
+arranque roto aunque el `reload` actual no aplique nada.
 
 ## Actualizar la imagen
 

@@ -38,14 +38,31 @@ fi
 
 echo "== 3. Artefactos =="
 for f in Dockerfile docker-compose.yml scripts/first-boot.sh scripts/vps-add-service \
-         scripts/hub-manifest.txt scripts/disable-console.py templates/nginx.conf \
-         templates/site.conf.tpl templates/acquis-appsec.yaml systemd/minivps-first-boot.service; do
+         scripts/vps-del-service scripts/hub-manifest.txt scripts/disable-console.py \
+         templates/nginx.conf templates/site.conf.tpl templates/stream-postgres.conf.example \
+         templates/acquis-appsec.yaml systemd/minivps-first-boot.service \
+         systemd/minivps-ufw.service; do
     [ -s "$f" ] && ok "$f" || bad "$f ausente"
 done
 bash -n scripts/first-boot.sh 2>/dev/null && ok "first-boot.sh sintaxis" || bad "first-boot.sh sintaxis"
 bash -n scripts/vps-add-service 2>/dev/null && ok "vps-add-service sintaxis" || bad "vps-add-service sintaxis"
+bash -n scripts/vps-del-service 2>/dev/null && ok "vps-del-service sintaxis" || bad "vps-del-service sintaxis"
 python3 -c "import yaml,sys; yaml.safe_load(open('templates/acquis-appsec.yaml'))" 2>/dev/null \
     && ok "acquis-appsec.yaml es YAML válido" || bad "acquis-appsec.yaml inválido"
+
+echo "== 3b. Contratos que ya se rompieron una vez =="
+# Sin PassEnvironment el entorno del compose no llega a las unidades (ADR-0005).
+grep -q '^PassEnvironment=.*REALIP_TRUSTED' systemd/minivps-first-boot.service \
+    && ok "first-boot: PassEnvironment" || bad "first-boot: falta PassEnvironment (el entorno no llegará)"
+grep -q '^PassEnvironment=.*UFW_ADMIN_IP' systemd/minivps-ufw.service \
+    && ok "ufw: PassEnvironment" || bad "ufw: falta PassEnvironment"
+# La superficie nginx que se documenta debe existir en la imagen.
+grep -q 'stream.d/\*\.conf' templates/nginx.conf \
+    && ok "nginx.conf incluye stream.d" || bad "nginx.conf no incluye stream.d/*.conf"
+grep -q 'include /etc/nginx/sites-enabled' templates/nginx.conf \
+    && ok "nginx.conf incluye sites-enabled" || bad "nginx.conf no incluye sites-enabled"
+grep -q 'libnginx-mod-stream' Dockerfile \
+    && ok "Dockerfile instala el módulo stream" || bad "Dockerfile sin libnginx-mod-stream"
 
 echo "== 4. Evidencias de laboratorio =="
 if grep -qE "EXIT=0|403|200" docs/lab/LAST_TEST_REPORT.md 2>/dev/null; then

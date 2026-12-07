@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# vps-del-service — inactiva, reactiva o elimina un sitio publicado con vps-add-service.
+#
+#   vps-del-service <nombre>              # inactiva: quita el enlace de sites-enabled
+#   vps-del-service <nombre> --enable     # reactiva: vuelve a crear el enlace
+#   vps-del-service <nombre> --purge      # elimina también el site y su certificado
+#   vps-del-service --list                # estado de todos los sitios
+#
+# Nunca deja nginx sin arrancar: valida con `nginx -t` y revierte el cambio si falla.
+# Equivalente manual (lo que hace este script):
+#   rm -f /etc/nginx/sites-enabled/<n>.conf && nginx -t && systemctl reload nginx
+set -euo pipefail
+
+SA_DIR=/etc/nginx/sites-available
+SE_DIR=/etc/nginx/sites-enabled
+TLS_DIR=/etc/nginx/tls
+NAME=""; ACTION="disable"
+
+log()  { printf '[vps] %s\n' "$*"; }
+die()  { printf '[vps] ERROR: %s\n' "$*" >&2; exit 2; }
+
+# Aplica el cambio: valida y recarga. Si nginx rechaza la config, ejecuta la
+# reversión ($1 como orden de shell) y sale con error: el sitio nunca queda roto.
+reload_or_rollback() {
+    if ! nginx -t 2>/tmp/nginx-t.err; then
+        printf '[vps] nginx rechaza la configuración:\n' >&2
+        cat /tmp/nginx-t.err >&2
+        eval "$1"
+        printf '[vps] cambio revertido\n' >&2
+        exit 1
+    fi
+    systemctl reload nginx 2>/dev/null || service nginx reload
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --list)    ACTION="list"; shift ;;
+        --enable)  ACTION="enable"; shift ;;
+        --purge)   ACTION="purge"; shift ;;
+        --disable) ACTION="disable"; shift ;;
+        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+        -*)        die "opción desconocida: $1" ;;
+        *)         NAME="$1"; shift ;;
+    esac
+done
+
+if [ "$ACTION" = "list" ]; then
+    [ -d "$SA_DIR" ] || die "no existe $SA_DIR"
+    printf '%-24s %-10s %-28s %s\n' SITIO ESTADO DOMINIO PUERTO
+    for f in "$SA_DIR"/*.conf; do
+        [ -e "$f" ] || continue
+        n=$(basename "$f" .conf)
+        if [ -L "$SE_DIR/$n.conf" ]; then st="activo"; else st="inactivo"; fi
+        dom=$(awk '/^[[:space:]]*server_name/ {print $2; exit}' "$f" 2>/dev/null || true)
+        prt=$(awk '/^[[:space:]]*listen/ {for(i=1;i<=NF;i++) if ($i ~ /^[0-9]+$/) {print $i; exit}}' "$f" 2>/dev/null || true)
+        printf '%-24s %-10s %-28s %s\n' "$n" "$st" "${dom:--}" "${prt:--}"
+    done
+    exit 0
+fi
+
+[ -n "$NAME" ] || die "falta el nombre del sitio (o usa --list)"
+case "$NAME" in */*|.*) die "nombre inválido: $NAME" ;; esac
+SA="$SA_DIR/$NAME.conf"
+SE="$SE_DIR/$NAME.conf"
+
+case "$ACTION" in
+    disable)
+        if [ ! -L "$SE" ] && [ ! -e "$SE" ]; then log "$NAME ya estaba inactivo"; exit 0; fi
+        rm -f "$SE"
+        reload_or_rollback "ln -sfn '$SA' '$SE'"
+        log "$NAME inactivo (el fichero sigue en $SA)"
+        log "reactivar: vps-del-service $NAME --enable"
+        ;;
+    enable)
+        [ -f "$SA" ] || die "no existe $SA (¿nombre correcto? prueba --list)"
+        if [ -L "$SE" ]; then log "$NAME ya estaba activo"; exit 0; fi
+        ln -sfn "$SA" "$SE"
+        reload_or_rollback "rm -f '$SE'"
+        log "$NAME activo"
+        ;;
+    purge)
+        if [ ! -f "$SA" ] && [ ! -L "$SE" ]; then die "$NAME no existe (prueba --list)"; fi
+        rm -f "$SE"
+        rm -f "$SA" "$TLS_DIR/$NAME.crt" "$TLS_DIR/$NAME.key" "$TLS_DIR/$NAME.chain.crt"
+        reload_or_rollback "true"
+        log "$NAME eliminado: site, enlace y certificado"
+        ;;
+    *) die "acción desconocida: $ACTION" ;;
+esac
