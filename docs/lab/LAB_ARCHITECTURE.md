@@ -47,6 +47,26 @@ docker exec mw-test curl -sk --resolve test.local:443:127.0.0.1 -o /dev/null \
   -w '%{http_code}\n' "https://test.local/?id=1%20UNION%20SELECT%20user%20FROM%20users"
 ```
 
+### Suite de aceptación (obligatoria antes de publicar)
+
+```bash
+cd /srv/eli-git/<repo> && bash scripts/acceptance-lab.sh --image <imagen> [--keep]
+```
+
+Cubre lo que el build no demuestra y que ya falló una vez:
+
+| Fase | Qué mide | Criterio |
+|---|---|---|
+| T1 | arranque limpio, hub offline | healthy, `.provisioned`, 5 servicios active, 0 llamadas a `api.crowdsec.net` |
+| T2 | acceso con **cliente ssh real** | login publickey OK + control negativo (`Permission denied` con clave no registrada) |
+| T3 | persistencia real (`down` + `up`, sin `-v`) | 14 marcas sobreviven, sitio y cert intactos, clave del bouncer igual, SSH sigue |
+| T4 | funciones | ban → 403 y suelta → no 403 sobre `location /`; Webmin `GET → POST → GET` |
+| T5 | idempotencia | 2 reinicios: sin claves duplicadas, `nginx -t` OK, marca respetada |
+
+Trampa medida: **no valides el WAF contra `/nginx-health`**. Ese `location` usa `return
+200` (fase *rewrite*) y esquiva el bouncer por diseño: con el ban activo sigue dando 200.
+Se prueba contra `location /` (proxy, fase *access*).
+
 ## Limitaciones del laboratorio
 
 - Sin dominio público ni 80/443 alcanzables desde Internet: **la emisión real de Let's

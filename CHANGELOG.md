@@ -2,6 +2,38 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.4.0] — 2026-12-07
+
+### Corregido
+
+- **Recrear el contenedor borraba la configuración.** Solo había 2 volúmenes
+  (`crowdsec-data`, `nginx-tls`): sitios publicados, `realip.d`, `/root/.ssh`,
+  `/etc/webmin`, `/var/webmin`, respaldos, logs y las marcas de aprovisionamiento vivían en
+  la capa escribible. `docker restart` lo ocultaba; `install-minivps.sh` (que hace
+  `docker rm -f`) y cualquier actualización de imagen lo destruían. Ahora los dos compose
+  declaran **14 volúmenes** (ADR-0008) y la suite T3 lo demuestra.
+- **El acceso SSH documentado no funcionaba.** El README pedía dejar la clave en
+  `keys/authorized_keys` indicando que «lo monta el compose», pero ningún compose montaba
+  `keys/`. El paso no hacía nada y el primer login devolvía `Permission denied (publickey)`.
+  Ahora `./keys` se monta read-only en `/etc/minivps/keys` y `first-boot.sh` registra las
+  claves en cada arranque, sin duplicarlas.
+- **Una clave añadida después no se registraba.** `minivps-first-boot.service` llevaba
+  `ConditionPathExists=!/var/lib/minivps/.provisioned`: systemd no volvía a ejecutar la
+  unidad tras el primer arranque, así que el registro de claves nunca corría en un
+  contenedor ya aprovisionado. La condición se elimina; la marca se comprueba dentro del
+  script (lo detectó la prueba T6 de la suite).
+
+### Añadido
+
+- **`scripts/acceptance-lab.sh`**: suite de aceptación reproducible (T1 arranque limpio
+  offline · T2 login SSH real con control negativo · T3 persistencia frente a
+  `compose down`/`up` · T4 WAF 200→403→200 y login de Webmin · T5 doble reinicio sin
+  duplicar claves). Sale `0` solo si todo pasa.
+- **Gate ampliado**: `preflight_publish.sh` verifica los 14 volúmenes en ambos compose, el
+  montaje de `keys/`, que `first-boot` lea esas claves, que el instalador cree el fichero y
+  que el informe de laboratorio traiga `PASS=n` + `RESULTADO: ACEPTADO`.
+- `keys/` y `acceptance-report.txt` añadidos a `.gitignore`.
+
 ## [1.3.2] — 2026-12-07
 
 ### Corregido

@@ -7,6 +7,9 @@
 #   .../install-minivps.sh --keep               # no borra el contenedor existente
 #
 # Idempotente: se puede reejecutar. No toca nada fuera del directorio y del contenedor.
+# Reejecutarlo RECREA el contenedor (docker rm -f) pero NO borra el estado: los
+# volúmenes declarados en el compose conservan sitios, claves SSH, Webmin, backups
+# y marcas de aprovisionamiento. Solo `docker compose down -v` los destruye.
 # Existe porque pegar un `docker run` largo en una terminal se rompe con el salto de línea
 # ("flag needs an argument: 'v' in -v") y deja fragmentos ejecutándose como comandos.
 set -euo pipefail
@@ -42,6 +45,18 @@ log "descargando compose de $REPO ($BRANCH)"
 curl -fsSL -o docker-compose.yml \
     "https://raw.githubusercontent.com/$REPO/$BRANCH/docker-compose.bridge.yml" \
     || die "no se pudo descargar el compose (¿repo privado o sin red?)"
+
+# ── 2b. Claves de administración ────────────────────────────────────────────
+# El compose monta ./keys en el contenedor y first-boot registra las claves de
+# keys/authorized_keys. Se crea el directorio aquí para que el primer arranque
+# avise con un mensaje claro en vez de fallar con "Permission denied (publickey)".
+mkdir -p "$DIR/keys"
+chmod 0700 "$DIR/keys"
+if [ ! -f "$DIR/keys/authorized_keys" ]; then
+    : > "$DIR/keys/authorized_keys"
+    chmod 0600 "$DIR/keys/authorized_keys"
+fi
+log "claves SSH: pega tu clave pública en $DIR/keys/authorized_keys (se registra al arrancar)"
 
 if [ "$ALT" = "1" ]; then
     cat > docker-compose.override.yml <<'YAML'

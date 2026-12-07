@@ -1,0 +1,278 @@
+#!/usr/bin/env bash
+# acceptance-lab.sh — prueba de aceptación REAL de un Mini-VPS en laboratorio.
+#
+# Comprueba lo que un `docker build` verde NO demuestra:
+#   T1 arranque limpio y aprovisionamiento offline
+#   T2 acceso SSH con un cliente real (clave positiva + control negativo)
+#   T3 persistencia: recrear el contenedor no pierde sitios, claves ni estado
+#   T4 funciones: nginx+TLS, WAF CrowdSec (200→403→200) y login de Webmin
+#   T5 idempotencia: reinicios y recreación no duplican claves ni re-aprovisionan
+#   T6 registrar una clave NUEVA sin recrear el contenedor (lo que dice el README)
+#
+# Uso:
+#   bash scripts/acceptance-lab.sh                        # imagen :latest
+#   bash scripts/acceptance-lab.sh --image minivps-base:acc1
+#   bash scripts/acceptance-lab.sh --keep                 # deja el contenedor vivo
+#   bash scripts/acceptance-lab.sh --ports 58081 58444 59811 51001
+#
+# Sale 0 solo si TODAS las pruebas pasan. Cualquier fallo => exit 1 y NO publicar.
+# No usa la red de Internet para el arranque: todo el hub viene en la imagen.
+set -uo pipefail
+
+IMAGE=ghcr.io/joserond0n/minivps-base:latest
+P_HTTP=58081; P_HTTPS=58444; P_SSH=59811; P_WEBMIN=51001
+KEEP=0; PROJECT=mvacc; NAME=mv-acc
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+REPORT=""
+
+pass=0; fail=0; skip=0
+ok()   { printf '  \033[32mPASS\033[0m  %s\n' "$*"; pass=$((pass+1)); }
+ko()   { printf '  \033[31mFAIL\033[0m  %s\n' "$*"; fail=$((fail+1)); }
+sk()   { printf '  \033[33mSKIP\033[0m  %s\n' "$*"; skip=$((skip+1)); }
+hdr()  { printf '\n== %s ==\n' "$*"; }
+log()  { printf '[acceptance] %s\n' "$*"; }
+die()  { printf '[acceptance] ERROR: %s\n' "$*" >&2; exit 2; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --image) IMAGE="${2:-}"; shift 2 ;;
+        --keep)  KEEP=1; shift ;;
+        --ports) P_HTTP="${2:-}"; P_HTTPS="${3:-}"; P_SSH="${4:-}"; P_WEBMIN="${5:-}"; shift 5 ;;
+        --report) REPORT="${2:-}"; shift 2 ;;
+        -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+        *) die "opción desconocida: $1" ;;
+    esac
+done
+REPORT=${REPORT:-$PWD/acceptance-report.txt}
+
+command -v docker >/dev/null || die "docker no está instalado"
+docker compose version >/dev/null 2>&1 || die "falta docker compose v2"
+command -v ssh >/dev/null || die "falta el cliente ssh"
+[ -f "$ROOT/docker-compose.bridge.yml" ] || die "no encuentro docker-compose.bridge.yml en $ROOT"
+
+WORK=$(mktemp -d "/tmp/mvacc.XXXXXX") || die "sin espacio en /tmp"
+C=$NAME
+cs() { ( cd "$WORK" && docker compose -p "$PROJECT" "$@" ); }
+dx() { docker exec "$C" "$@"; }
+cleanup() {
+    if [ "$KEEP" = "1" ]; then
+        log "contenedor dejado vivo: $C (proyecto $PROJECT, dir $WORK)"
+    else
+        cs down -v >/dev/null 2>&1 || true
+        rm -rf "$WORK"
+    fi
+}
+trap cleanup EXIT
+
+log "imagen: $IMAGE"
+log "puertos: http=$P_HTTP https=$P_HTTPS ssh=$P_SSH webmin=$P_WEBMIN"
+
+# Espera activa sin dormir en bucle infinito.
+wait_for() {                                  # wait_for <descripción> <segundos> <comando...>
+    local what="$1" secs="$2"; shift 2
+    local i=0
+    while [ "$i" -lt "$secs" ]; do
+        if "$@" >/dev/null 2>&1; then return 0; fi
+        sleep 3; i=$((i + 3))
+    done
+    return 1
+}
+healthy() { [ "$(docker inspect -f '{{.State.Health.Status}}' "$C" 2>/dev/null)" = healthy ]; }
+provisioned() { dx test -f /var/lib/minivps/.provisioned 2>/dev/null; }
+ssh_ok() {
+    ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile="$WORK/known_hosts" \
+        -o ConnectTimeout=8 -i "$WORK/client" -p "$P_SSH" root@127.0.0.1 true 2>/dev/null
+}
+ssh_other_ok() {
+    ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile="$WORK/known_hosts" \
+        -o ConnectTimeout=8 -i "$WORK/other" -p "$P_SSH" root@127.0.0.1 true 2>/dev/null
+}
+
+# ── Preparación del proyecto aislado ─────────────────────────────────────────
+mkdir -p "$WORK/keys"
+cp "$ROOT/docker-compose.bridge.yml" "$WORK/docker-compose.yml"
+printf 'COMPOSE_PROJECT_NAME=%s\nIMAGE_REF=%s\n' "$PROJECT" "$IMAGE" > "$WORK/.env"
+cat > "$WORK/docker-compose.override.yml" <<YAML
+# Generado por acceptance-lab.sh — aísla la prueba del Mini-VPS en uso.
+services:
+  minivps:
+    container_name: $NAME
+    ports: !override
+      - "$P_HTTP:80"
+      - "$P_HTTPS:443"
+      - "$P_SSH:22"
+      - "$P_WEBMIN:10000"
+YAML
+
+# Clave de cliente REAL, creada ahora (no reutiliza la del operador).
+ssh-keygen -q -t ed25519 -N '' -f "$WORK/client" -C "acceptance@lab" || die "ssh-keygen falló"
+ssh-keygen -q -t ed25519 -N '' -f "$WORK/other"  -C "no-registrada@lab" || die "ssh-keygen falló"
+cat "$WORK/client.pub" > "$WORK/keys/authorized_keys"
+chmod 0700 "$WORK/keys"; chmod 0600 "$WORK/keys/authorized_keys"
+
+# ── T0. Estático ────────────────────────────────────────────────────────────
+hdr "T0 · estático"
+for f in "$ROOT"/scripts/*.sh "$ROOT"/scripts/vps-add-service "$ROOT"/scripts/vps-del-service "$ROOT"/scripts/vps-admin-access; do
+    bash -n "$f" 2>/dev/null && ok "sintaxis $(basename "$f")" || ko "sintaxis $(basename "$f")"
+done
+( cd "$WORK" && docker compose -p "$PROJECT" config -q ) 2>/dev/null \
+    && ok "docker compose config válido" || ko "docker compose config inválido"
+
+# ── T1. Arranque limpio ─────────────────────────────────────────────────────
+hdr "T1 · arranque limpio + primer arranque offline"
+if cs up -d >/dev/null 2>&1; then ok "docker compose up"; else ko "docker compose up (ver: docker logs $C)"; fi
+wait_for healthy 420 healthy && ok "healthcheck healthy" || ko "healthcheck no llega a healthy"
+wait_for provisioned 420 provisioned && ok "primer arranque completado (.provisioned)" || ko "sin marca .provisioned"
+for s in nginx crowdsec crowdsec-firewall-bouncer ssh webmin; do
+    st=$(dx systemctl is-active "$s" 2>/dev/null | head -1)
+    [ "$st" = active ] && ok "servicio $s active" || ko "servicio $s = ${st:-desconocido}"
+done
+coll=$(dx cscli collections list -o raw 2>/dev/null | grep -c . )
+[ "${coll:-0}" -ge 15 ] && ok "hub en la imagen: ${coll} colecciones (sin red)" || ko "hub incompleto: ${coll:-0} colecciones"
+net=$(dx journalctl -u crowdsec --no-pager 2>/dev/null | grep -c 'api\.crowdsec\.net' || true)
+[ "${net:-1}" = "0" ] && ok "0 llamadas a api.crowdsec.net (offline)" || ko "$net llamadas a api.crowdsec.net (no es offline)"
+
+# ── T2. Acceso SSH con cliente real ─────────────────────────────────────────
+hdr "T2 · acceso SSH (clave pública, cliente real)"
+wait_for ssh_ok 60 ssh_ok && ok "login publickey root con la clave de keys/authorized_keys" \
+    || ko "login publickey rechazado (Permission denied)"
+h=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile="$WORK/known_hosts" \
+      -o ConnectTimeout=8 -i "$WORK/client" -p "$P_SSH" root@127.0.0.1 'hostname' 2>/dev/null)
+[ -n "$h" ] && ok "el shell remoto responde (hostname=$h)" || ko "shell remoto no responde"
+neg=$(ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile="$WORK/known_hosts" \
+      -o ConnectTimeout=8 -i "$WORK/other" -p "$P_SSH" root@127.0.0.1 true 2>&1 | tr -d '\r')
+case "$neg" in
+    *"Permission denied"*) ok "control negativo: clave no registrada => Permission denied" ;;
+    *) ko "control negativo raro: $neg" ;;
+esac
+
+# ── T3. Persistencia real (recrear, no solo reiniciar) ──────────────────────
+hdr "T3 · persistencia frente a recreación del contenedor"
+dx vps-add-service acc --upstream 127.0.0.1:80 --domain acc.local --max-body 8m >/dev/null 2>&1 \
+    && ok "sitio publicado con vps-add-service" || ko "vps-add-service falló"
+# El fichero se llama <nombre>.conf y el certificado <nombre>.crt (el dominio vive dentro).
+# El PRIMER sitio es el que abre el listener 443: hasta que nginx acaba de recargar la
+# petición puede dar 000 (conexión rechazada). Se reintenta para no confundir carrera
+# de recarga con un fallo del producto.
+code=""
+for i in 1 2 3 4 5 6; do
+    code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "acc.local:$P_HTTPS:127.0.0.1" "https://acc.local:$P_HTTPS/" 2>/dev/null)
+    [ "$code" != "000" ] && break
+    sleep 3
+done
+case "$code" in 200|301) ok "sitio HTTPS operativo antes de recrear ($code)" ;; *) ko "sitio HTTPS = $code antes de recrear" ;; esac
+
+MARKERS="/etc/crowdsec/.acc-mark /etc/minivps/.acc-mark /etc/webmin/.acc-mark /var/webmin/.acc-mark
+/root/.ssh/.acc-mark /etc/nginx/realip.d/.acc-mark /etc/nginx/sites-available/.acc-mark
+/etc/nginx/sites-enabled/.acc-mark /etc/nginx/tls/.acc-mark /var/backups/minivps/.acc-mark
+/var/lib/minivps/.acc-mark /var/log/nginx/.acc-mark /var/www/html/.acc-mark /var/lib/crowdsec/data/.acc-mark"
+for m in $MARKERS; do dx touch "$m" 2>/dev/null || ko "no se pudo marcar $m"; done
+keyhash=$(dx sha256sum /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf 2>/dev/null | cut -d' ' -f1)
+outhash=$(dx sha256sum /root/.ssh/authorized_keys 2>/dev/null | cut -d' ' -f1)
+
+log "recreando contenedor (docker compose down + up, SIN -v)"
+cs down >/dev/null 2>&1; cs up -d >/dev/null 2>&1
+wait_for healthy 420 healthy && ok "contenedor recreado y healthy" || ko "contenedor recreado no healthy"
+lost=""
+for m in $MARKERS; do dx test -e "$m" 2>/dev/null || lost="$lost $m"; done
+[ -z "$lost" ] && ok "las 14 rutas de estado sobreviven a la recreación" || ko "estado perdido:$lost"
+dx test -f /var/lib/minivps/.provisioned 2>/dev/null && ok ".provisioned sobrevive (no re-aprovisiona a ciegas)" || ko ".provisioned perdido"
+dx test -f /etc/nginx/sites-available/acc.conf 2>/dev/null && ok "sitio acc.conf sobrevive" || ko "sitio acc.conf perdido"
+dx test -f /etc/nginx/tls/acc.crt 2>/dev/null && ok "certificado TLS sobrevive" || ko "certificado TLS perdido"
+code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "acc.local:$P_HTTPS:127.0.0.1" "https://acc.local:$P_HTTPS/")
+case "$code" in 200|301) ok "sitio sigue respondiendo tras recrear ($code)" ;; *) ko "sitio = $code tras recrear" ;; esac
+[ -n "$keyhash" ] && [ "$(dx sha256sum /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf 2>/dev/null | cut -d' ' -f1)" = "$keyhash" ] \
+    && ok "clave del bouncer intacta (los bans siguen aplicando)" || ko "clave del bouncer cambió o desapareció"
+[ -n "$outhash" ] && [ "$(dx sha256sum /root/.ssh/authorized_keys 2>/dev/null | cut -d' ' -f1)" = "$outhash" ] \
+    && ok "authorized_keys intacto tras recrear" || ko "authorized_keys cambió tras recrear"
+wait_for ssh_ok 60 ssh_ok && ok "SSH sigue funcionando tras recrear" || ko "SSH roto tras recrear"
+dx cscli bouncers list -o raw 2>/dev/null | grep -q nginx-bouncer \
+    && ok "bouncer de nginx sigue registrado" || ko "bouncer desapareció del LAPI"
+
+# ── T4. Funciones: WAF y Webmin ─────────────────────────────────────────────
+hdr "T4 · funciones (WAF CrowdSec + login Webmin)"
+# El firewall bouncer corta loopback y cuelga cscli (L3 medido): se aparta un momento.
+# OJO: se prueba sobre «/» (location / → proxy, fase access). El endpoint /nginx-health
+# se sirve con `return` en fase rewrite y ESQUIVA el bouncer por diseño: probarlo ahí
+# da 200 con el ban activo y hace creer que el WAF no funciona.
+dx systemctl stop crowdsec-firewall-bouncer >/dev/null 2>&1
+base=$(dx curl -sk -o /dev/null -w '%{http_code}' --resolve acc.local:443:127.0.0.1 https://acc.local/ 2>/dev/null)
+[ "$base" != "403" ] && ok "baseline sin ban ($base, no bloqueado)" || ko "baseline ya bloqueado ($base)"
+dx cscli decisions add --ip 127.0.0.1 --duration 2m --reason acceptance >/dev/null 2>&1 \
+    && ok "decisión de ban creada" || ko "no se pudo crear la decisión"
+dx systemctl reload nginx >/dev/null 2>&1
+banned=""
+for i in 1 2 3 4; do
+    banned=$(dx curl -sk -o /dev/null -w '%{http_code}' --resolve acc.local:443:127.0.0.1 https://acc.local/ 2>/dev/null)
+    [ "$banned" = "403" ] && break
+    sleep 5
+done
+[ "$banned" = "403" ] && ok "IP baneada => 403 (bouncer aplica)" || ko "IP baneada => $banned (se esperaba 403)"
+dx cscli decisions delete --ip 127.0.0.1 >/dev/null 2>&1
+dx systemctl reload nginx >/dev/null 2>&1
+clean=""
+for i in 1 2 3 4; do
+    clean=$(dx curl -sk -o /dev/null -w '%{http_code}' --resolve acc.local:443:127.0.0.1 https://acc.local/ 2>/dev/null)
+    [ "$clean" != "403" ] && break
+    sleep 5
+done
+[ "$clean" != "403" ] && ok "sin decisión => $clean (secuencia ban→403→suelta completa)" || ko "sigue bloqueado ($clean) tras borrar la decisión"
+dx systemctl start crowdsec-firewall-bouncer >/dev/null 2>&1
+
+# Webmin: un solo curl no prueba nada; hace falta GET (cookie) → POST → GET con sesión.
+if dx test -f /etc/webmin/miniserv.conf 2>/dev/null; then
+    dx vps-admin-access --password 'Acc3pt-Test-2026' >/dev/null 2>&1 \
+        && ok "vps-admin-access aplica contraseña" || ko "vps-admin-access falló"
+    jar="$WORK/cookies.txt"
+    curl -sk -c "$jar" -o /dev/null "https://127.0.0.1:$P_WEBMIN/" 2>/dev/null
+    lc=$(curl -sk -b "$jar" -c "$jar" -o /dev/null -w '%{http_code}' \
+        -d 'user=root&pass=Acc3pt-Test-2026' "https://127.0.0.1:$P_WEBMIN/session_login.cgi" 2>/dev/null)
+    ic=$(curl -sk -b "$jar" -o /dev/null -w '%{http_code}' "https://127.0.0.1:$P_WEBMIN/" 2>/dev/null)
+    case "$lc" in 302|303) ok "login Webmin aceptado ($lc)" ;; *) ko "login Webmin => $lc (302 esperado)" ;; esac
+    [ "$ic" = "200" ] && ok "sesión Webmin válida (índice 200)" || ko "índice Webmin con sesión => $ic"
+else
+    sk "Webmin no está en esta imagen"
+fi
+
+# ── T5. Idempotencia ────────────────────────────────────────────────────────
+hdr "T5 · idempotencia (reinicio ×2 y re-aprovisionamiento)"
+lines_before=$(dx grep -c . /root/.ssh/authorized_keys 2>/dev/null | tr -d ' ')
+for i in 1 2; do
+    docker restart "$C" >/dev/null 2>&1
+    wait_for healthy 300 healthy || ko "reinicio $i no llega a healthy"
+done
+ok "dos reinicios completados"
+[ "$(dx grep -c . /root/.ssh/authorized_keys 2>/dev/null | tr -d ' ')" = "$lines_before" ] \
+    && ok "authorized_keys sin duplicados ($lines_before líneas)" || ko "authorized_keys duplicó líneas"
+dx test -f /var/lib/minivps/.provisioned 2>/dev/null && ok "marca de aprovisionamiento estable" || ko "marca perdida"
+dx nginx -t >/dev/null 2>&1 && ok "nginx -t válido tras reinicios" || ko "nginx -t falla tras reinicios"
+wait_for ssh_ok 60 ssh_ok && ok "SSH operativo tras reinicios" || ko "SSH roto tras reinicios"
+code=$(curl -sk -o /dev/null -w '%{http_code}' --resolve "acc.local:$P_HTTPS:127.0.0.1" "https://acc.local:$P_HTTPS/")
+case "$code" in 200|301) ok "sitio sigue respondiendo tras reinicios ($code)" ;; *) ko "sitio = $code tras reinicios" ;; esac
+# Con la marca presente, systemd ni ejecuta la unidad (ConditionPathExists=!). Ambas
+# señales valen: «ya aprovisionado» si llegó a correr, «unmet condition» si la saltó.
+dx journalctl -u minivps-first-boot --no-pager 2>/dev/null | grep -qE 'ya aprovisionado|unmet condition' \
+    && ok "first-boot respeta la marca (no re-aprovisiona)" || sk "sin rastro en journal (revisar a mano)"
+
+# ── T6. Clave nueva sin recrear (el camino que documenta el README) ─────────
+hdr "T6 · registrar una clave nueva sin recrear el contenedor"
+cat "$WORK/other.pub" >> "$WORK/keys/authorized_keys"
+docker restart "$C" >/dev/null 2>&1
+wait_for healthy 300 healthy && ok "reinicio tras añadir clave => healthy" || ko "no llega a healthy tras añadir clave"
+wait_for ssh_other_ok 60 ssh_other_ok && ok "la clave nueva entra SIN recrear el contenedor" \
+    || ko "la clave nueva no entra (first-boot no la registró)"
+n=$(dx grep -c . /root/.ssh/authorized_keys 2>/dev/null | tr -d ' ')
+[ "${n:-0}" -ge 2 ] && ok "authorized_keys tiene las dos claves ($n)" || ko "authorized_keys quedó en ${n:-0}"
+wait_for ssh_ok 60 ssh_ok && ok "la clave original sigue valiendo" || ko "se perdió la clave original al añadir otra"
+
+# ── Resumen ─────────────────────────────────────────────────────────────────
+{
+    printf '\n== RESUMEN ==\n'
+    printf 'PASS=%d FAIL=%d SKIP=%d\n' "$pass" "$fail" "$skip"
+    printf 'imagen=%s puertos=%s/%s/%s/%s\n' "$IMAGE" "$P_HTTP" "$P_HTTPS" "$P_SSH" "$P_WEBMIN"
+    printf 'fecha=%s host=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$(hostname)"
+} | tee -a "$REPORT"
+
+[ "$fail" -eq 0 ] && { echo "RESULTADO: ACEPTADO"; exit 0; }
+echo "RESULTADO: RECHAZADO ($fail fallo(s)) — NO publicar"
+exit 1

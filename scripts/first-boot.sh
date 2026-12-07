@@ -13,6 +13,33 @@ TPL=/var/lib/crowdsec/lua/templates
 BRAND_NAME="${BRAND_NAME:-AR Multiservices Int.}"
 log() { printf '[first-boot] %s\n' "$*"; }
 
+# ── 0. Claves de administración montadas desde el host (siempre, no solo la 1ª vez)
+# El compose monta ./keys:/etc/minivps/keys:ro. Antes esa clave solo se podía
+# registrar a mano con `docker exec`, así que el paso 2 del README no hacía nada
+# y el primer login devolvía exactamente "Permission denied (publickey)".
+# Se ejecuta ANTES de la marca porque debe funcionar también al añadir una clave
+# nueva con el contenedor ya aprovisionado. Aditivo e idempotente: nunca borra ni
+# duplica líneas.
+seed_admin_keys() {
+    local src=/etc/minivps/keys/authorized_keys n=0 line
+    if [ ! -s "$src" ]; then
+        log "SSH: keys/authorized_keys vacío o ausente — registra tu clave antes de entrar (README §Acceso SSH)"
+        return 0
+    fi
+    mkdir -p /root/.ssh && chmod 0700 /root/.ssh
+    touch /root/.ssh/authorized_keys && chmod 0600 /root/.ssh/authorized_keys
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in ''|'#'*) continue ;; esac
+        grep -qxF "$line" /root/.ssh/authorized_keys && continue
+        printf '%s\n' "$line" >> /root/.ssh/authorized_keys
+        n=$((n + 1))
+    done < "$src"
+    chown -R root:root /root/.ssh 2>/dev/null || true
+    log "SSH: $n clave(s) nueva(s) desde keys/authorized_keys ($(grep -c . /root/.ssh/authorized_keys 2>/dev/null || echo 0) registradas)"
+}
+
+seed_admin_keys
+
 [ -f "$MARKER" ] && { log "ya aprovisionado"; exit 0; }
 mkdir -p /var/lib/minivps
 

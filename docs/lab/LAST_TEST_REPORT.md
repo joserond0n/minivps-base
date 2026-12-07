@@ -1,4 +1,151 @@
-# Informe de pruebas — último ciclo
+# Informe de pruebas — ciclo de aceptación
+
+**Fecha:** 2026-12-07 · **Imagen:** `minivps-base:acc2` (1 665 540 033 B · `2e3eab7f5a05`)
+· **Host:** EliAgentLabServer (Docker 29.10.1, 2 vCPU / 7,8 GB)
+**Comando reproducible:**
+
+```bash
+bash scripts/acceptance-lab.sh --image minivps-base:acc2
+# exit 0 = todas las pruebas pasan; exit 1 = NO publicar
+```
+
+Este informe no dice «funciona»: pega la salida de la suite. Una afirmación sin `PASS=` y
+`RESULTADO:` detrás es una narración, no evidencia.
+
+## 1. Qué se corrigió y cómo se detectó
+
+| # | Fallo medido antes del cambio | Cómo se detectó |
+|---|---|---|
+| F1 | El README pedía dejar la clave en `keys/authorized_keys` «lo monta el compose», pero **ningún compose montaba `keys/`**: el paso no hacía nada y el login devolvía `Permission denied (publickey)` | `grep keys docker-compose*.yml` → sin resultados; login real al contenedor en el puerto 49810 → `Permission denied` |
+| F2 | Recrear el contenedor borraba sitios, `/root/.ssh`, Webmin, backups y marcas: solo había **2 volúmenes** | `docker inspect` del contenedor vivo (14 montajes de un override externo) frente a 2 en el compose versionado |
+| F3 | `preflight_publish.sh` no comprobaba volúmenes ni acceso, así que F1/F2 no rompían el gate | lectura del gate: 0 menciones a `volume`/`keys` |
+| F4 | `install-minivps.sh` hace `docker rm -f` en cada ejecución y se anuncia como idempotente: con 2 volúmenes, reejecutarlo destruía la configuración | lectura del script + semántica de compose |
+| F5 | `minivps-first-boot.service` llevaba `ConditionPathExists=!/var/lib/minivps/.provisioned`: tras el primer arranque **nunca volvía a ejecutarse**, así que una clave añadida después no se registraba | lo destapó la prueba T6 de esta misma suite (2 FAIL en la primera corrida) |
+
+## 2. Construcción
+
+| Paso | Resultado |
+|---|---|
+| `docker build --build-arg APPSEC_MODE=inband -t minivps-base:acc2 .` | **EXIT=0** |
+| Errores de `dpkg` / instalación del hub | 0 |
+| Tamaño | 1 665 540 033 B |
+
+## 3. Suite de aceptación — salida literal
+
+```
+[acceptance] imagen: minivps-base:acc2
+[acceptance] puertos: http=58081 https=58444 ssh=59811 webmin=51001
+
+== T0 · estático ==
+  PASS  sintaxis acceptance-lab.sh
+  PASS  sintaxis db-backup.sh
+  PASS  sintaxis first-boot.sh
+  PASS  sintaxis install-minivps.sh
+  PASS  sintaxis preflight_publish.sh
+  PASS  sintaxis ufw-setup.sh
+  PASS  sintaxis vps-add-service
+  PASS  sintaxis vps-del-service
+  PASS  sintaxis vps-admin-access
+  PASS  docker compose config válido
+
+== T1 · arranque limpio + primer arranque offline ==
+  PASS  docker compose up
+  PASS  healthcheck healthy
+  PASS  primer arranque completado (.provisioned)
+  PASS  servicio nginx active
+  PASS  servicio crowdsec active
+  PASS  servicio crowdsec-firewall-bouncer active
+  PASS  servicio ssh active
+  PASS  servicio webmin active
+  PASS  hub en la imagen: 19 colecciones (sin red)
+  PASS  0 llamadas a api.crowdsec.net (offline)
+
+== T2 · acceso SSH (clave pública, cliente real) ==
+  PASS  login publickey root con la clave de keys/authorized_keys
+  PASS  el shell remoto responde (hostname=5b982e17337d)
+  PASS  control negativo: clave no registrada => Permission denied
+
+== T3 · persistencia frente a recreación del contenedor ==
+  PASS  sitio publicado con vps-add-service
+  PASS  sitio HTTPS operativo antes de recrear (301)
+[acceptance] recreando contenedor (docker compose down + up, SIN -v)
+  PASS  contenedor recreado y healthy
+  PASS  las 14 rutas de estado sobreviven a la recreación
+  PASS  .provisioned sobrevive (no re-aprovisiona a ciegas)
+  PASS  sitio acc.conf sobrevive
+  PASS  certificado TLS sobrevive
+  PASS  sitio sigue respondiendo tras recrear (301)
+  PASS  clave del bouncer intacta (los bans siguen aplicando)
+  PASS  authorized_keys intacto tras recrear
+  PASS  SSH sigue funcionando tras recrear
+  PASS  bouncer de nginx sigue registrado
+
+== T4 · funciones (WAF CrowdSec + login Webmin) ==
+  PASS  baseline sin ban (301, no bloqueado)
+  PASS  decisión de ban creada
+  PASS  IP baneada => 403 (bouncer aplica)
+  PASS  sin decisión => 301 (secuencia ban→403→suelta completa)
+  PASS  vps-admin-access aplica contraseña
+  PASS  login Webmin aceptado (302)
+  PASS  sesión Webmin válida (índice 200)
+
+== T5 · idempotencia (reinicio ×2 y re-aprovisionamiento) ==
+  PASS  dos reinicios completados
+  PASS  authorized_keys sin duplicados (1 líneas)
+  PASS  marca de aprovisionamiento estable
+  PASS  nginx -t válido tras reinicios
+  PASS  SSH operativo tras reinicios
+  PASS  sitio sigue respondiendo tras reinicios (301)
+  PASS  first-boot respeta la marca (no re-aprovisiona)
+
+== T6 · registrar una clave nueva sin recrear el contenedor ==
+  PASS  reinicio tras añadir clave => healthy
+  PASS  la clave nueva entra SIN recrear el contenedor
+  PASS  authorized_keys tiene las dos claves (2)
+  PASS  la clave original sigue valiendo
+
+== RESUMEN ==
+PASS=53 FAIL=0 SKIP=0
+imagen=minivps-base:acc2 puertos=58081/58444/59811/51001
+fecha=2026-12-07T14:50:33Z host=EliAgentLabServer
+RESULTADO: ACEPTADO
+```
+
+## 4. El test también sabe fallar
+
+Corrida previa sobre la imagen **anterior** al arreglo (`minivps-base:acc1`, con F2 y F5
+presentes):
+
+```
+PASS=41 FAIL=6 SKIP=1
+RESULTADO: RECHAZADO (6 fallo(s)) — NO publicar
+```
+
+Detectó el estado perdido, la marca y el registro de claves. Tres de esos 6 fallos eran del
+propio test (hostname del contenedor, `acc.conf` en vez de `acc.local.conf`, y una carrera de
+1 s al abrir el listener 443 con el primer sitio); se corrigieron porque el fallo era del
+test, no del producto, y quedaron documentados.
+
+## 5. Lo que esta suite no prueba (no se puede, aquí)
+
+- **Internet en 80/443**: la VM está tras NAT y el host solo reenvía `9808`; todo se mide en
+  puertos altos publicados. El acceso público exige `portproxy` en el hipervisor (N3).
+- **Emisión real de Let's Encrypt**: necesita dominio apuntando y 80 alcanzable. Se prueba la
+  ruta completa con certificado autofirmado.
+- **Captcha**: exige claves de proveedor y salida a Internet.
+- **Restauración de respaldo**: `db-backup.sh` se instala, pero este ciclo no ejecuta un
+  `pg_dump` + restore real (requiere un motor de BD vivo). Pendiente.
+
+## 6. Veredicto
+
+`PASS=53 FAIL=0 SKIP=0` sobre `minivps-base:acc2`, con `RESULTADO: ACEPTADO`. Los dos fallos
+que impedían decir «publicado» (acceso y persistencia) quedan cerrados y **vigilados por el
+gate**: si alguien vuelve a quitar un volumen, el montaje de `keys/` o la condición de la
+unidad, `preflight_publish.sh` falla y no hay PR.
+
+---
+
+# Histórico: ciclo 1.3.0 (Webmin)
 
 **Fecha:** 2026-12-07 · **Imagen:** `minivps-base:webmin13` (1.67 GB, Ubuntu 24.04 + CrowdSec + nginx 1.24 + Webmin 2.680)
 **Host:** servidor de laboratorio (Docker 29.10.1, cgroup v2, 2 vCPU / 7 GB)

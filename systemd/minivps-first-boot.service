@@ -1,8 +1,13 @@
 [Unit]
-Description=Mini-VPS WAF — aprovisionamiento local del primer arranque (offline)
+Description=Mini-VPS WAF — aprovisionamiento local y registro de claves (offline)
 After=crowdsec.service nginx.service
 Wants=crowdsec.service
-ConditionPathExists=!/var/lib/minivps/.provisioned
+# SIN ConditionPathExists=!/var/lib/minivps/.provisioned:
+#   con esa condición la unidad NO se ejecutaba nunca más tras el primer arranque,
+#   así que una clave añadida a keys/authorized_keys no se registraba y el login
+#   seguía dando "Permission denied (publickey)" en un contenedor ya aprovisionado.
+#   El propio script comprueba la marca: registra claves (idempotente) y sale en
+#   cuanto ve .provisioned, sin repetir el aprovisionamiento.
 
 [Service]
 Type=oneshot
