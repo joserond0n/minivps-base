@@ -8,6 +8,11 @@ ConditionPathExists=!/var/lib/minivps/.provisioned
 Type=oneshot
 RemainAfterExit=yes
 EnvironmentFile=-/etc/minivps/first-boot.env
+# Docker pasa el entorno al PID 1 (systemd), pero systemd NO lo propaga a las
+# unidades: sin PassEnvironment, BRAND_NAME/CAPTCHA_*/REALIP_*/UFW_ENABLE del
+# compose llegan vacíos y el aprovisionamiento usa los valores por defecto en
+# silencio (medido: realip.conf nunca se generaba).
+PassEnvironment=BRAND_NAME CAPTCHA_PROVIDER SITE_KEY SECRET_KEY REALIP_TRUSTED REALIP_HEADER UFW_ENABLE
 ExecStart=/usr/local/bin/first-boot.sh
 TimeoutStartSec=300
 

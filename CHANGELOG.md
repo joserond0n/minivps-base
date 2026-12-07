@@ -2,6 +2,52 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.1.0] — 2026-12-07
+
+### Corregido (fallos medidos en laboratorio sobre la imagen publicada)
+
+- **Las variables del compose no llegaban a las unidades systemd.** Docker entrega el
+  entorno al PID 1, pero systemd no lo propaga: `REALIP_TRUSTED`, `BRAND_NAME`,
+  `CAPTCHA_*` y `UFW_*` se ignoraban en silencio (`realip.conf` nunca se generaba). Se
+  añade `PassEnvironment=` a `minivps-first-boot.service` y `minivps-ufw.service`.
+  Ver [ADR-0005](docs/adr/0005-entorno-a-systemd-passenvironment.md).
+- **Sin acceso SSH posible de fábrica.** `PermitRootLogin prohibit-password` +
+  `PasswordAuthentication no` + `root` con contraseña bloqueada + `authorized_keys`
+  vacío = `Permission denied (publickey)`. Se documenta el alta de la clave antes del
+  primer arranque y se prepara `/root/.ssh` con modo 0700 en el build.
+- **`/etc/nginx/stream.d/` no existía ni se incluía** y el módulo `stream` no estaba
+  instalado: cualquier proxy TCP documentado era imposible. Se instala
+  `libnginx-mod-stream`, se crea el directorio y se añade `stream { include
+  /etc/nginx/stream.d/*.conf; }` (vacío por defecto: no abre nada).
+- **Documentación con nombre de contenedor equivocado** (`minivps-base` en lugar de
+  `minivps`): los comandos de verificación fallaban al copiarlos.
+
+### Añadido
+
+- **`vps-del-service`**: inactivar (`--disable`), reactivar (`--enable`), eliminar
+  (`--purge`) y listar (`--list`) sitios, con `nginx -t` y reversión automática si la
+  configuración es rechazada. Publicar e inactivar deja de ser editar a mano symlinks.
+- **`/etc/nginx/stream.d/`** con plantilla `postgres.conf.example` (allowlist +
+  `deny all` obligatorios) y logs propios `stream-access.log` / `stream-error.log`.
+- **`/etc/nginx/modules/`** creado para módulos propios; los paquetes siguen cargando por
+  `/etc/nginx/modules-enabled/*.conf`.
+- Guía de **superficie nginx** en el README y en `docs/deployment/README.md`: publicar e
+  inactivar sitios, editar `nginx.conf`, módulos dinámicos y `stream.d`.
+- Sección de **acceso SSH** (clave obligatoria) y **solución de problemas** con los
+  errores reales (`cp: cannot stat '.env.example'`, `unknown shorthand flag: 'd'`,
+  `curl 404` al clonar un repo privado, `No such container`, `Permission denied
+  (publickey)`).
+- `docs/lab/LAST_TEST_REPORT.md` reescrito con las mediciones de este ciclo (incluida la
+  prueba de enforcement del bouncer y la propagación de entorno).
+
+### Notas de operación
+
+- `cscli decisions add|delete` puede quedarse colgado si se banea `127.0.0.1` con el
+  firewall bouncer activo (nftables corta el loopback y con él el LAPI). Para pruebas
+  locales: detener `crowdsec-firewall-bouncer` primero y envolver `cscli` en `timeout`.
+- La caché del bouncer (`CACHE_EXPIRATION=1`) exige `systemctl reload nginx` para que una
+  decisión nueva se aplique de inmediato.
+
 ## [1.0.0] — 2026-12-01
 
 ### Añadido

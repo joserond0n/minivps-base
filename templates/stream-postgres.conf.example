@@ -1,0 +1,26 @@
+# Plantilla de publicación TCP (stream). Copiar a /etc/nginx/stream.d/<nombre>.conf
+# Solo se cargan los ficheros *.conf de ese directorio (este .example se ignora).
+#
+# REGLA: siempre allowlist. `deny all` al final. Nunca `allow all` en un puerto
+# que da a una base de datos o a un panel de administración.
+#
+#   docker exec -it minivps cp /etc/nginx/stream.d/postgres.conf.example \
+#                              /etc/nginx/stream.d/postgres.conf
+#   docker exec -it minivps vi /etc/nginx/stream.d/postgres.conf   # ajustar IPs
+#   docker exec -it minivps nginx -t && docker exec -it minivps systemctl reload nginx
+
+upstream postgres_cluster {
+    server 127.0.0.1:5432;
+}
+
+server {
+    listen 3541;
+    proxy_pass postgres_cluster;
+
+    proxy_timeout         3600s;
+    proxy_connect_timeout 10s;
+    proxy_protocol        off;
+
+    allow 203.0.113.10/32;   # ← tu IP de administración (sustituir)
+    deny  all;               # default-deny: sin esto el puerto queda abierto
+}

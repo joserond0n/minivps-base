@@ -42,6 +42,90 @@ docker exec -it minivps vps-add-service api \
 docker exec -it minivps ufw allow 3000/tcp comment 'api'   # si debe ser accesible sin nginx
 ```
 
+## Acceso SSH — solo clave pública (obligatorio)
+
+La imagen no acepta contraseña: `root` tiene la contraseña bloqueada y `sshd` solo ofrece
+`publickey`. Si `authorized_keys` está vacío, el login responde exactamente
+`Permission denied (publickey)`.
+
+```bash
+# 1) en tu PC
+ssh-keygen -t ed25519 -f ~/.ssh/minivps -C "admin@mi-pc"
+
+# 2) en el servidor, ANTES del primer arranque (lo monta el compose)
+printf '%s\n' "$(cat ~/.ssh/minivps.pub)" >> keys/authorized_keys
+chmod 700 keys && chmod 600 keys/authorized_keys
+
+# 3) entrar
+ssh -p 9809 root@<ip-del-servidor>
+```
+
+Con el contenedor ya corriendo se puede añadir la clave sin recrearlo:
+
+```bash
+docker exec minivps sh -c 'mkdir -p /root/.ssh && printf "%s\n" "ssh-ed25519 AAAA..." \
+  >> /root/.ssh/authorized_keys && chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys \
+  && chown -R root:root /root/.ssh'
+docker exec minivps sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication)'
+# permitrootlogin without-password · passwordauthentication no
+```
+
+No hace falta reiniciar: `sshd` relee `authorized_keys` en cada intento. Nunca pegues la
+clave **privada** (el fichero sin `.pub`) ni un PEM.
+
+## Inactivar y reactivar un sitio
+
+```bash
+docker exec -it minivps vps-del-service api              # inactiva (mantiene el fichero)
+docker exec -it minivps vps-del-service api --enable     # reactiva
+docker exec -it minivps vps-del-service api --purge      # elimina site + certificado
+docker exec -it minivps vps-del-service --list           # estado de todos
+```
+
+El script valida con `nginx -t` y **revierte el cambio** si nginx rechaza la configuración:
+un sitio mal editado nunca deja el servidor sin arrancar. Manualmente es lo mismo:
+
+```bash
+docker exec minivps sh -c 'rm -f /etc/nginx/sites-enabled/api.conf \
+  && nginx -t && systemctl reload nginx'
+```
+
+## Superficie nginx (rutas y para qué sirve cada una)
+
+| Ruta | Uso |
+|---|---|
+| `/etc/nginx/sites-available/` | un fichero por sitio; aquí se edita |
+| `/etc/nginx/sites-enabled/` | symlinks; **presencia = sitio publicado** |
+| `/etc/nginx/nginx.conf` | configuración global (TLS, límites, logs, `map`) |
+| `/etc/nginx/conf.d/` | fragmentos incluidos en `http{}` (aquí entra el bouncer Lua de CrowdSec) |
+| `/etc/nginx/modules-enabled/*.conf` | `load_module` de los paquetes |
+| `/etc/nginx/modules/` | módulos propios (`load_module /etc/nginx/modules/x.so;`) |
+| `/etc/nginx/stream.d/*.conf` | proxy TCP/UDP (`stream{}`): Postgres, MQTT, etc. |
+| `/etc/nginx/realip.d/*.conf` | `set_real_ip_from` generado desde `REALIP_TRUSTED` |
+| `/etc/nginx/tls/<sitio>.crt|.key` | certificados por sitio |
+
+Ciclo de trabajo, siempre el mismo:
+
+```bash
+docker exec -it minivps sh                                   # dentro del contenedor
+vi /etc/nginx/sites-available/mi-sitio.conf
+ln -sfn /etc/nginx/sites-available/mi-sitio.conf /etc/nginx/sites-enabled/mi-sitio.conf
+nginx -t && systemctl reload nginx                           # sin -t no recargues
+```
+
+Proxy TCP con `/etc/nginx/stream.d/` (el módulo `stream` viene instalado):
+
+```bash
+docker exec -it minivps cp /etc/nginx/stream.d/postgres.conf.example \
+                           /etc/nginx/stream.d/postgres.conf
+docker exec -it minivps vi /etc/nginx/stream.d/postgres.conf   # allowlist + deny all
+docker exec -it minivps sh -c 'nginx -t && systemctl reload nginx'
+docker exec minivps ss -lnt | grep 3541
+```
+
+`stream{}` está vacío por defecto: no abre ningún puerto hasta que pongas un `*.conf`.
+Un fichero de `stream.d` **debe** terminar en `deny all`.
+
 ## Servicios internos que ya arrancan
 
 | Servicio | Puerto | Función |
