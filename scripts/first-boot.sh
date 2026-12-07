@@ -90,6 +90,59 @@ brand "$TPL/captcha.html" \
     "CrowdSec Captcha" "Captcha - ${BRAND_NAME}" \
     "This security check has been powered by" "Automatically Protected by ${BRAND_NAME} and been powered with"
 
+# ── 5b. Acceso SSH (clave por defecto; contraseña solo si se pide) ───────────
+# La imagen NO acepta contraseña de fábrica: root tiene la contraseña bloqueada y
+# sshd solo ofrece publickey. Para entrar con contraseña hay que habilitarlo de
+# forma explícita con SSH_ALLOW_PASSWORD=1 (riesgo aceptado, ver SECURITY.md).
+SSHD_CONF=/etc/ssh/sshd_config.d/10-minivps.conf
+SSHD_BAK=/tmp/10-minivps.conf.bak
+[ -f "$SSHD_CONF" ] && cp -f "$SSHD_CONF" "$SSHD_BAK"
+
+if [ "${SSH_ALLOW_PASSWORD:-0}" = "1" ]; then
+    cat > "$SSHD_CONF" <<'EOF'
+# Generado por first-boot.sh a partir de SSH_ALLOW_PASSWORD=1
+# Acceso por contraseña habilitado para root. Riesgo aceptado y documentado.
+PermitRootLogin yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+EOF
+    chmod 0600 "$SSHD_CONF"
+    log "SSH: acceso por CONTRASEÑA habilitado para root (SSH_ALLOW_PASSWORD=1)"
+else
+    cat > "$SSHD_CONF" <<'EOF'
+# Generado por first-boot.sh: solo clave pública (por defecto)
+PermitRootLogin prohibit-password
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+EOF
+    chmod 0600 "$SSHD_CONF"
+    log "SSH: solo clave pública (para habilitar contraseña: SSH_ALLOW_PASSWORD=1)"
+fi
+
+# La contraseña se aplica por stdin: no aparece en `ps`, ni en el journal, ni en la
+# imagen. `chpasswd` no deja rastro del valor en los logs del sistema.
+if [ -n "${SSH_ROOT_PASSWORD:-}" ]; then
+    if printf 'root:%s\n' "$SSH_ROOT_PASSWORD" | chpasswd 2>/dev/null; then
+        log "SSH: contraseña de root aplicada"
+    else
+        log "AVISO: SSH_ROOT_PASSWORD no se pudo aplicar (¿caracteres no válidos?)"
+    fi
+    [ "${SSH_ALLOW_PASSWORD:-0}" = "1" ] || \
+        log "AVISO: hay SSH_ROOT_PASSWORD pero SSH_ALLOW_PASSWORD != 1: la contraseña no servirá para entrar"
+elif [ "${SSH_ALLOW_PASSWORD:-0}" = "1" ]; then
+    log "AVISO: SSH_ALLOW_PASSWORD=1 sin SSH_ROOT_PASSWORD: la contraseña de root sigue bloqueada, define una o usa 'passwd'"
+fi
+
+if sshd -t 2>/dev/null; then
+    systemctl restart ssh 2>/dev/null || true
+    log "SSH: sshd recargado"
+else
+    log "ERROR: sshd rechaza la configuración; se restaura la anterior"
+    [ -f "$SSHD_BAK" ] && cp -f "$SSHD_BAK" "$SSHD_CONF"
+    systemctl restart ssh 2>/dev/null || true
+fi
+rm -f "$SSHD_BAK"
+
 # ── 6. Validar y recargar ────────────────────────────────────────────────────
 nginx -t
 systemctl reload nginx

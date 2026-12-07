@@ -110,7 +110,29 @@ no queda protegido por el bouncer.
 LAPI. En pruebas locales: detener el firewall bouncer, envolver `cscli` en `timeout 25` y
 volver a arrancarlo al final.
 
-## 7. Lo que NO se pudo verificar aquí
+## 7. Acceso SSH por contraseña (opt-in, 1.2.0)
+
+```
+docker run … -e SSH_ALLOW_PASSWORD=1 -e SSH_ROOT_PASSWORD='<clave larga>' …
+
+[first-boot] SSH: acceso por CONTRASEÑA habilitado para root (SSH_ALLOW_PASSWORD=1)
+[first-boot] SSH: contraseña de root aplicada
+[first-boot] SSH: sshd recargado
+
+$ sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication)'
+permitrootlogin yes
+passwordauthentication yes
+```
+
+| Caso | Resultado |
+|---|---|
+| `ssh` con la contraseña correcta | **LOGIN_PASSWORD_OK** · usuario `root` |
+| `ssh` con contraseña incorrecta | `Permission denied (publickey,password,keyboard-interactive)` |
+| Contenedor **sin** `SSH_ALLOW_PASSWORD` | `permitrootlogin without-password`, `passwordauthentication no`; el login por contraseña sigue rechazado |
+
+El valor por defecto no cambia: sin la variable, la imagen solo acepta clave pública.
+
+## 8. Lo que NO se pudo verificar aquí
 
 - Emisión real de Let's Encrypt (sin dominio público).
 - Captcha contra Google/hCaptcha (requiere salida a Internet).

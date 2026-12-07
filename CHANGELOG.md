@@ -2,6 +2,26 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.2.0] — 2026-12-07
+
+### Añadido
+
+- **Acceso SSH por contraseña, opt-in** (`SSH_ALLOW_PASSWORD=1` + `SSH_ROOT_PASSWORD`).
+  Por defecto la imagen sigue aceptando solo clave pública. `first-boot.sh` escribe
+  `sshd_config.d/10-minivps.conf`, aplica la contraseña con `chpasswd` (por stdin: no
+  queda en `ps`, ni en el journal, ni en la imagen), valida con `sshd -t` y revierte si
+  la configuración es rechazada. Ambas variables van en `PassEnvironment`.
+- ADR-0006 con el riesgo aceptado y las condiciones de uso.
+
+### Notas de seguridad
+
+- Habilitar contraseña para `root` y exponer el 22 a Internet convierte el servicio en
+  objetivo de fuerza bruta. CrowdSec (colección sshd) y el firewall bouncer lo mitigan,
+  no lo eliminan: usa contraseña larga generada (`openssl rand -base64 24`), limita el
+  puerto por IP en el cortafuegos del host y prefiere clave + `SSH_ALLOW_PASSWORD=0`.
+- Las variables de compose son visibles con `docker inspect`: si no quieres eso, deja
+  `SSH_ROOT_PASSWORD` vacía y ejecuta `docker exec -it minivps passwd root`.
+
 ## [1.1.0] — 2026-12-07
 
 ### Corregido (fallos medidos en laboratorio sobre la imagen publicada)

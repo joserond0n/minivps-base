@@ -54,6 +54,8 @@ echo "== 3b. Contratos que ya se rompieron una vez =="
 # Sin PassEnvironment el entorno del compose no llega a las unidades (ADR-0005).
 grep -q '^PassEnvironment=.*REALIP_TRUSTED' systemd/minivps-first-boot.service \
     && ok "first-boot: PassEnvironment" || bad "first-boot: falta PassEnvironment (el entorno no llegará)"
+grep -q '^PassEnvironment=.*SSH_ALLOW_PASSWORD' systemd/minivps-first-boot.service \
+    && ok "first-boot: PassEnvironment SSH" || bad "first-boot: SSH_ALLOW_PASSWORD sin PassEnvironment"
 grep -q '^PassEnvironment=.*UFW_ADMIN_IP' systemd/minivps-ufw.service \
     && ok "ufw: PassEnvironment" || bad "ufw: falta PassEnvironment"
 # La superficie nginx que se documenta debe existir en la imagen.
