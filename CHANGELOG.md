@@ -2,6 +2,26 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.3.1] — 2026-12-07
+
+### Corregido
+
+- **Añadir un puerto nuevo no llegaba a las instalaciones existentes.** `ufw-setup.sh`
+  salía en cuanto existía `/var/lib/minivps/.ufw-configured`, así que el 10000 de Webmin
+  nunca se abría en un despliegue ya configurado: el panel arrancaba, pero el cortafuegos
+  seguía cerrado y parecía roto. Ahora la marca guarda una **versión** (`2`) y el script
+  comprueba las reglas una a una (SSH, 80, 443, 10000); si falta alguna, las reaplica.
+
+### Añadido
+
+- **`vps-admin-access`**: una orden dentro del contenedor que deja garantizado el acceso de
+  administración — `PermitRootLogin yes`, `PasswordAuthentication yes`, contraseña de `root`
+  (por stdin), Webmin en el 10000 con `ssl=1` y las reglas de ufw (con `--admin-ip` para
+  restringirlas) — y termina mostrando el estado real. Con `--status` solo informa.
+- Aviso documentado: **`sshd` usa el PRIMER valor** de cada directiva y los ficheros de
+  `sshd_config.d` se leen en orden alfabético, así que un `99-*.conf` **no** sobrescribe a
+  `10-minivps.conf`. Hay que editar el 10- (lo que hace el script) o usar un prefijo menor.
+
 ## [1.3.0] — 2026-12-07
 
 ### Añadido

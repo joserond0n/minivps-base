@@ -65,6 +65,8 @@ docker exec <ctr> cscli bouncers list
 | `Permission denied (publickey)` al entrar por SSH | `root` sin contraseña y `authorized_keys` vacío (la imagen no acepta password) | registrar la clave: ver README §«Acceso SSH» |
 | Webmin no responde en 10000 | servicio parado, UFW lo bloquea o `miniserv` con otro puerto | `systemctl status webmin`; `ss -lnt \| grep 10000`; `grep -E '^(port\|ssl)=' /etc/webmin/miniserv.conf`; `ufw status \| grep 10000` |
 | Webmin responde pero no deja entrar | contraseña de `root` bloqueada (de fábrica) | `docker exec -it minivps passwd root` |
+| Cambié/actualicé reglas y el puerto nuevo sigue cerrado | marca `/var/lib/minivps/.ufw-configured` de una versión anterior | `docker exec minivps /usr/local/bin/ufw-setup.sh` (v1.3.1 reaplica y actualiza la marca) |
+| No puedo entrar ni por SSH ni por Webmin | sshd solo-clave y/o `root` bloqueado | `docker exec -it minivps vps-admin-access --password '<clave>' --admin-ip <ip>` |
 
 ## Acceso SSH (solo clave)
 

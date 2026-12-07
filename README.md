@@ -103,6 +103,26 @@ contraseña larga, limita el puerto por IP en el cortafuegos del host y ten pres
 CrowdSec mitiga pero no elimina el riesgo. Ver
 [ADR-0006](docs/adr/0006-ssh-contrasena-opt-in.md) y `SECURITY.md`.
 
+### Si ya no puedes entrar: rescate en una orden
+
+Dentro del contenedor, `vps-admin-access` deja el acceso garantizado y verificado:
+
+```bash
+# SSH de root con contraseña + Webmin en el 10000 + reglas de ufw
+docker exec -it minivps vps-admin-access --password 'ClaveLargaGenerada' --admin-ip <tu-ip>
+
+# solo mirar cómo está (no cambia nada)
+docker exec minivps vps-admin-access --status
+```
+
+Deja `PermitRootLogin yes`, `PasswordAuthentication yes`, la contraseña aplicada, Webmin en
+el 10000 y los puertos 22/10000 permitidos (solo desde `--admin-ip` si lo indicas). Termina
+imprimiendo el estado efectivo de sshd, la cuenta root, los puertos y ufw.
+
+Ojo con la trampa de sshd: **usa el primer valor** de cada directiva y lee
+`sshd_config.d/*.conf` en orden alfabético, así que un `99-*.conf` **no** sobrescribe a
+`10-minivps.conf`. Edita el 10- o usa un prefijo menor.
+
 ## Inactivar y reactivar un sitio
 
 ```bash

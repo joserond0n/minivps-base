@@ -38,7 +38,7 @@ fi
 
 echo "== 3. Artefactos =="
 for f in Dockerfile docker-compose.yml scripts/first-boot.sh scripts/vps-add-service \
-         scripts/vps-del-service scripts/hub-manifest.txt scripts/disable-console.py \
+         scripts/vps-del-service scripts/vps-admin-access scripts/hub-manifest.txt scripts/disable-console.py \
          templates/nginx.conf templates/site.conf.tpl templates/stream-postgres.conf.example \
          templates/acquis-appsec.yaml systemd/minivps-first-boot.service \
          systemd/minivps-ufw.service; do
@@ -47,6 +47,10 @@ done
 bash -n scripts/first-boot.sh 2>/dev/null && ok "first-boot.sh sintaxis" || bad "first-boot.sh sintaxis"
 bash -n scripts/vps-add-service 2>/dev/null && ok "vps-add-service sintaxis" || bad "vps-add-service sintaxis"
 bash -n scripts/vps-del-service 2>/dev/null && ok "vps-del-service sintaxis" || bad "vps-del-service sintaxis"
+bash -n scripts/vps-admin-access 2>/dev/null && ok "vps-admin-access sintaxis" || bad "vps-admin-access sintaxis"
+bash -n scripts/ufw-setup.sh 2>/dev/null && ok "ufw-setup.sh sintaxis" || bad "ufw-setup.sh sintaxis"
+grep -q 'CONF_VERSION' scripts/ufw-setup.sh \
+    && ok "ufw con versión de reglas (no se queda en la marca vieja)" || bad "ufw sin CONF_VERSION: no reaplicará puertos nuevos"
 python3 -c "import yaml,sys; yaml.safe_load(open('templates/acquis-appsec.yaml'))" 2>/dev/null \
     && ok "acquis-appsec.yaml es YAML válido" || bad "acquis-appsec.yaml inválido"
 
@@ -54,6 +58,8 @@ echo "== 3b. Contratos que ya se rompieron una vez =="
 # Sin PassEnvironment el entorno del compose no llega a las unidades (ADR-0005).
 grep -q '^PassEnvironment=.*REALIP_TRUSTED' systemd/minivps-first-boot.service \
     && ok "first-boot: PassEnvironment" || bad "first-boot: falta PassEnvironment (el entorno no llegará)"
+grep -q '^PassEnvironment=.*UFW_ADMIN_IP' systemd/minivps-first-boot.service \
+    && ok "first-boot: PassEnvironment UFW (ADMIN_IP)" || bad "first-boot sin UFW_ADMIN_IP: ufw-setup abrirá los puertos a cualquiera"
 grep -q '^PassEnvironment=.*SSH_ALLOW_PASSWORD' systemd/minivps-first-boot.service \
     && ok "first-boot: PassEnvironment SSH" || bad "first-boot: SSH_ALLOW_PASSWORD sin PassEnvironment"
 grep -q '^PassEnvironment=.*UFW_ADMIN_IP' systemd/minivps-ufw.service \

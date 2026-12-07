@@ -19,7 +19,30 @@ die() { printf '[ufw] ERROR: %s\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = "0" ] || die "root requerido"
 command -v ufw >/dev/null || die "ufw no está instalado"
-[ -f "$MARKER" ] && { log "ya configurado"; exit 0; }
+
+# ── Version de reglas ───────────────────────────────────────────────────────
+# Antes el script salía con la sola existencia de la marca, así que añadir un
+# puerto nuevo (el 10000 de Webmin) NUNCA llegaba a las instalaciones existentes:
+# el servicio arrancaba, pero el cortafuegos seguía cerrado y parecía roto.
+# Ahora la marca guarda la versión y se comprueban las reglas una a una.
+CONF_VERSION=2
+CHECK_PORTS="$SSH_PORT 80 443 10000"
+
+if [ -f "$MARKER" ]; then
+    if [ "$(cat "$MARKER" 2>/dev/null)" = "$CONF_VERSION" ] && \
+       ufw status 2>/dev/null | grep -q 'Status: active'; then
+        missing=""
+        for p in $CHECK_PORTS; do
+            ufw status 2>/dev/null | grep -q "[[:space:]]$p" || missing="$missing $p"
+        done
+        if [ -z "$missing" ]; then
+            log "ya configurado (v$CONF_VERSION, reglas presentes)"; exit 0
+        fi
+        log "faltan reglas:$missing — se reaplican"
+    else
+        log "marca de versión anterior ($(cat "$MARKER" 2>/dev/null || echo ausente)) — se reaplica"
+    fi
+fi
 
 # ── 1. Regla de hombre muerto ANTES de habilitar ────────────────────────────
 if [ -n "$ADMIN_IP" ]; then
@@ -60,7 +83,7 @@ fi
 # ── 5. Habilitar ────────────────────────────────────────────────────────────
 ufw --force enable >/dev/null
 systemctl enable ufw >/dev/null 2>&1 || true
-touch "$MARKER"
+printf '%s\n' "$CONF_VERSION" > "$MARKER"
 
 log "activo. Reglas:"
 ufw status numbered | sed 's/^/    /'
