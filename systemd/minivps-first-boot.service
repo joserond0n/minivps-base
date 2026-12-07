@@ -12,7 +12,7 @@ EnvironmentFile=-/etc/minivps/first-boot.env
 # unidades: sin PassEnvironment, BRAND_NAME/CAPTCHA_*/REALIP_*/UFW_ENABLE del
 # compose llegan vacíos y el aprovisionamiento usa los valores por defecto en
 # silencio (medido: realip.conf nunca se generaba).
-PassEnvironment=BRAND_NAME CAPTCHA_PROVIDER SITE_KEY SECRET_KEY REALIP_TRUSTED REALIP_HEADER UFW_ENABLE SSH_ALLOW_PASSWORD SSH_ROOT_PASSWORD
+PassEnvironment=BRAND_NAME CAPTCHA_PROVIDER SITE_KEY SECRET_KEY REALIP_TRUSTED REALIP_HEADER UFW_ENABLE UFW_ADMIN_IP UFW_SSH_PORT UFW_EXTRA_PORTS SSH_ALLOW_PASSWORD SSH_ROOT_PASSWORD
 ExecStart=/usr/local/bin/first-boot.sh
 TimeoutStartSec=300
 

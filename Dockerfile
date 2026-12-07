@@ -99,6 +99,7 @@ COPY templates/site.conf.tpl /usr/local/share/minivps/site.conf.tpl
 COPY templates/stream-postgres.conf.example /etc/nginx/stream.d/postgres.conf.example
 COPY scripts/vps-add-service /usr/local/bin/vps-add-service
 COPY scripts/vps-del-service /usr/local/bin/vps-del-service
+COPY scripts/vps-admin-access /usr/local/bin/vps-admin-access
 COPY scripts/first-boot.sh   /usr/local/bin/first-boot.sh
 COPY scripts/ufw-setup.sh    /usr/local/bin/ufw-setup.sh
 COPY systemd/minivps-first-boot.service /etc/systemd/system/minivps-first-boot.service
@@ -110,7 +111,7 @@ COPY scripts/db-backup.sh               /usr/local/bin/db-backup.sh
 RUN mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/tls \
              /etc/nginx/realip.d /etc/nginx/stream.d /etc/nginx/modules /etc/nginx/conf.d \
              /var/www/html /var/log/nginx /var/lib/minivps /etc/minivps \
- && chmod 0755 /usr/local/bin/*.sh /usr/local/bin/vps-add-service /usr/local/bin/vps-del-service \
+ && chmod 0755 /usr/local/bin/*.sh /usr/local/bin/vps-add-service /usr/local/bin/vps-del-service /usr/local/bin/vps-admin-access \
  && mkdir -p /root/.ssh && chmod 0700 /root/.ssh \
  && ssh-keygen -A \
  && if grep -q '^port=' /etc/webmin/miniserv.conf; then \

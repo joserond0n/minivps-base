@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# vps-admin-access — deja GARANTIZADO el acceso de administración: SSH de root con
+# contraseña y Webmin en el 10000. Idempotente; no toca nginx ni CrowdSec.
+#
+#   vps-admin-access --status                      # cómo está ahora (no cambia nada)
+#   vps-admin-access --password 'ClaveLarga'       # PermitRootLogin yes + contraseña
+#   vps-admin-access --password 'ClaveLarga' --admin-ip 203.0.113.10
+#                                                  # además restringe 22 y 10000 a esa IP
+#
+# Por qué existe: la imagen nace con `PermitRootLogin prohibit-password` y
+# `PasswordAuthentication no`. Sin esto, el login devuelve exactamente
+# "Permission denied (publickey)" y no hay pista de que falte configurar nada.
+set -euo pipefail
+
+SSHD_CONF=/etc/ssh/sshd_config.d/10-minivps.conf
+MINISERV=/etc/webmin/miniserv.conf
+PASS=""; ADMIN_IP=""; DO_STATUS=0
+
+log()  { printf '[acceso] %s\n' "$*"; }
+die()  { printf '[acceso] ERROR: %s\n' "$*" >&2; exit 2; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --status)    DO_STATUS=1; shift ;;
+        --password)  PASS="${2:-}"; shift 2 ;;
+        --admin-ip)  ADMIN_IP="${2:-}"; shift 2 ;;
+        -h|--help)   sed -n '2,16p' "$0"; exit 0 ;;
+        *)           die "opción desconocida: $1" ;;
+    esac
+done
+
+show_status() {
+    local root_state
+    log "SSH efectivo:"; sshd -T 2>/dev/null | grep -Ei '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication)' | sed 's/^/    /'
+    root_state=$(passwd -S root 2>/dev/null | awk '{print ($2=="P") ? "contraseña definida" : "contraseña BLOQUEADA"}')
+    log "cuenta root: $root_state"
+    log "puertos en escucha:"; ss -lntH 2>/dev/null | awk '{print $4}' | grep -E ':(22|10000)$' | sort -u | sed 's/^/    /' || log "    (ninguno)"
+    log "ufw: $(ufw status 2>/dev/null | head -1 | sed 's/Status: //')"
+    ufw status 2>/dev/null | grep -E '(^|\s)(22|10000)(\s|$)' | sed 's/^/    /' || true
+    log "servicios: ssh=$(systemctl is-active ssh 2>/dev/null) webmin=$(systemctl is-active webmin 2>/dev/null)"
+}
+
+if [ "$DO_STATUS" = "1" ] && [ -z "$PASS" ] && [ -z "$ADMIN_IP" ]; then
+    show_status
+    exit 0
+fi
+
+[ "$(id -u)" = "0" ] || die "root requerido"
+command -v sshd >/dev/null || die "sshd no está instalado"
+
+# ── 1. sshd: PermitRootLogin yes + contraseña ───────────────────────────────
+# Se edita 10-minivps.conf (no se crea un 99-*.conf): sshd usa el PRIMER valor que
+# encuentra y los ficheros se leen en orden alfabético, así que un 99- NO gana.
+mkdir -p /etc/ssh/sshd_config.d
+cp -f "$SSHD_CONF" "/tmp/sshd.bak.$$" 2>/dev/null || true
+cat > "$SSHD_CONF" <<'EOF'
+# Generado por vps-admin-access: acceso de administración garantizado.
+# PermitRootLogin yes permite entrar como root (con contraseña y con clave).
+PermitRootLogin yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+EOF
+chmod 0600 "$SSHD_CONF"
+if sshd -t 2>/tmp/sshd.err; then
+    systemctl restart ssh 2>/dev/null || service ssh restart
+    log "sshd: PermitRootLogin yes · PasswordAuthentication yes (recargado)"
+else
+    log "sshd rechaza la configuración; se restaura la anterior"
+    cat /tmp/sshd.err >&2
+    [ -f "/tmp/sshd.bak.$$" ] && cp -f "/tmp/sshd.bak.$$" "$SSHD_CONF"
+    exit 1
+fi
+rm -f "/tmp/sshd.bak.$$"
+
+# ── 2. Contraseña de root (por stdin: no queda en ps ni en el journal) ──────
+if [ -n "$PASS" ]; then
+    if printf 'root:%s\n' "$PASS" | chpasswd 2>/dev/null; then
+        log "root: contraseña aplicada"
+    else
+        die "no se pudo aplicar la contraseña (¿caracteres no válidos?)"
+    fi
+elif ! passwd -S root | awk '{exit ($2=="P")?0:1}'; then
+    log "AVISO: root sigue con la contraseña BLOQUEADA. Añade --password o ejecuta: passwd root"
+fi
+
+# ── 3. Webmin en el 10000 ───────────────────────────────────────────────────
+if [ -f "$MINISERV" ]; then
+    if grep -q '^port=' "$MINISERV"; then sed -i 's/^port=.*/port=10000/' "$MINISERV"
+    else echo 'port=10000' >> "$MINISERV"; fi
+    sed -i 's/^ssl=.*/ssl=1/' "$MINISERV"
+    systemctl enable webmin >/dev/null 2>&1 || true
+    systemctl restart webmin 2>/dev/null || service webmin restart 2>/dev/null || true
+    log "webmin: activo en el 10000 (ssl=1)"
+else
+    log "AVISO: Webmin no está en esta imagen. Necesitas la 1.3.0 o superior:"
+    log "        docker compose pull && docker compose up -d --force-recreate"
+fi
+
+# ── 4. Cortafuegos (solo si está activo) ────────────────────────────────────
+if ufw status 2>/dev/null | grep -q 'Status: active'; then
+    if [ -n "$ADMIN_IP" ]; then
+        ufw allow proto tcp from "$ADMIN_IP" to any port 22    comment 'admin ssh'    >/dev/null
+        ufw allow proto tcp from "$ADMIN_IP" to any port 10000 comment 'admin webmin' >/dev/null
+        log "ufw: 22 y 10000 permitidos solo desde $ADMIN_IP"
+    else
+        ufw allow 22/tcp    comment 'ssh'    >/dev/null
+        ufw allow 10000/tcp comment 'webmin' >/dev/null
+        log "AVISO: ufw abrió 22 y 10000 a cualquier origen; usa --admin-ip para restringirlo"
+    fi
+else
+    log "ufw inactivo: los puertos no necesitan regla"
+fi
+
+# ── 5. Verificación final ───────────────────────────────────────────────────
+show_status
+echo
+log "Prueba desde tu PC:"
+log "  ssh -p <puerto-publicado> root@<ip>"
+log "  https://<ip>:10000   (usuario root, la contraseña que acabas de fijar)"
