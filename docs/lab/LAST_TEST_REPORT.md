@@ -1,10 +1,11 @@
 # Informe de pruebas — último ciclo
 
-**Fecha:** 2026-12-07 · **Imagen:** `minivps-base:fix11` (1.41 GB, Ubuntu 24.04 + CrowdSec + nginx 1.24)
+**Fecha:** 2026-12-07 · **Imagen:** `minivps-base:webmin13` (1.67 GB, Ubuntu 24.04 + CrowdSec + nginx 1.24 + Webmin 2.680)
 **Host:** servidor de laboratorio (Docker 29.10.1, cgroup v2, 2 vCPU / 7 GB)
 
-Ciclo dedicado a verificar los arreglos de **1.1.0**: propagación de entorno a systemd,
-acceso SSH por clave y superficie nginx (`sites-enabled`, `stream.d`, módulos).
+Ciclo dedicado a verificar los arreglos de **1.1.0** (propagación de entorno a systemd,
+acceso SSH por clave y superficie nginx), el **acceso SSH por contraseña opt-in de 1.2.0**
+y **Webmin publicado en el 10000 de 1.3.0**.
 
 ## 1. Construcción
 
@@ -132,7 +133,35 @@ passwordauthentication yes
 
 El valor por defecto no cambia: sin la variable, la imagen solo acepta clave pública.
 
-## 8. Lo que NO se pudo verificar aquí
+## 8. Webmin en 10000 (1.3.0)
+
+| Prueba | Resultado |
+|---|---|
+| `systemctl is-active webmin` | `active` (y `enabled`) |
+| `ss -lntH \| grep 10000` | `0.0.0.0:10000` |
+| `miniserv.conf` | `port=10000` · `ssl=1` · `listen=10000` |
+| Paquete | `webmin 2.680` |
+| `GET https://<host>:<puerto>/` | **200** · `<title>Login to Webmin</title>` |
+| `POST /session_login.cgi` con cookie previa, `root` + contraseña | **302** + `Set-Cookie` (sesión) |
+| `GET /` con la sesión | **200** · `<title>Webmin</title>` (dashboard, 82 KB) |
+| Contraseña incorrecta | **200** con «Login failed»; `GET /` sigue en la página de login |
+| Publicación | `31000:10000` en el lab (el 10000 del host estaba ocupado); el compose usa `10000:10000` |
+
+Dos trampas medidas en la propia prueba:
+
+1. **El POST de login exige la cookie de la primera visita.** Sin ella, `session_login.cgi`
+   devuelve **500** con «Cache issue or no cookies support» — parece un fallo de Webmin o de
+   credenciales y no lo es. Hay que hacer `GET /` con `-c jar` antes del POST.
+2. **La contraseña de `root` está bloqueada de fábrica.** Webmin autentica por PAM, así que
+   sin `SSH_ROOT_PASSWORD` o `passwd root` el login no puede funcionar aunque el panel
+   responda 200.
+
+Nota de build: el repositorio de Webmin está firmado con una clave DSA-1024 que `apt`/`gpgv`
+modernos rechazan («untrusted public key algorithm: dsa1024»). El build usa `[trusted=yes]`
+sobre HTTPS (vía documentada por el vendor) y Webmin se instala en la misma capa donde
+`systemctl` es un stub, porque su `postinst` lo invoca.
+
+## 9. Lo que NO se pudo verificar aquí
 
 - Emisión real de Let's Encrypt (sin dominio público).
 - Captcha contra Google/hCaptcha (requiere salida a Internet).

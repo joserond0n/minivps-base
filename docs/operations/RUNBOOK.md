@@ -63,6 +63,8 @@ docker exec <ctr> cscli bouncers list
 | Hay un ban activo pero `/nginx-health` sigue en **200** | la `location` usa `return 200`: eso se resuelve en la fase *rewrite* y **salta la fase access**, donde engancha el bouncer Lua | probar siempre contra un site con `proxy_pass`/contenido real, nunca contra `/nginx-health` ni contra el `return 301` |
 | `cscli decisions add/delete` se queda colgado | se baneó `127.0.0.1` con `crowdsec-firewall-bouncer` activo: nftables corta el loopback y con él el LAPI | `systemctl stop crowdsec-firewall-bouncer`, envolver `cscli` en `timeout 25`, y al terminar volver a arrancarlo |
 | `Permission denied (publickey)` al entrar por SSH | `root` sin contraseña y `authorized_keys` vacío (la imagen no acepta password) | registrar la clave: ver README §«Acceso SSH» |
+| Webmin no responde en 10000 | servicio parado, UFW lo bloquea o `miniserv` con otro puerto | `systemctl status webmin`; `ss -lnt \| grep 10000`; `grep -E '^(port\|ssl)=' /etc/webmin/miniserv.conf`; `ufw status \| grep 10000` |
+| Webmin responde pero no deja entrar | contraseña de `root` bloqueada (de fábrica) | `docker exec -it minivps passwd root` |
 
 ## Acceso SSH (solo clave)
 

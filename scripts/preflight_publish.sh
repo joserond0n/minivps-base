@@ -65,6 +65,14 @@ grep -q 'include /etc/nginx/sites-enabled' templates/nginx.conf \
     && ok "nginx.conf incluye sites-enabled" || bad "nginx.conf no incluye sites-enabled"
 grep -q 'libnginx-mod-stream' Dockerfile \
     && ok "Dockerfile instala el módulo stream" || bad "Dockerfile sin libnginx-mod-stream"
+grep -q 'install -y --no-install-recommends webmin' Dockerfile \
+    && ok "Dockerfile instala webmin" || bad "Dockerfile sin webmin"
+grep -qE '^EXPOSE .*10000' Dockerfile \
+    && ok "Dockerfile expone 10000" || bad "Dockerfile no expone 10000"
+grep -q 'port=10000' Dockerfile \
+    && ok "miniserv fijado en 10000" || bad "miniserv sin port=10000"
+grep -q '10000' scripts/ufw-setup.sh \
+    && ok "ufw contempla 10000" || bad "ufw no abre 10000 (webmin inalcanzable)"
 
 echo "== 4. Evidencias de laboratorio =="
 if grep -qE "EXIT=0|403|200" docs/lab/LAST_TEST_REPORT.md 2>/dev/null; then

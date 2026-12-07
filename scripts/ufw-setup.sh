@@ -38,6 +38,17 @@ ufw --force default allow outgoing >/dev/null
 ufw allow 80/tcp  comment 'nginx http'  >/dev/null
 ufw allow 443/tcp comment 'nginx https' >/dev/null
 
+# ── 3b. Webmin (10000) ──────────────────────────────────────────────────────
+# Webmin NO va detrás de nginx: escucha en su propio 10000 con TLS propio.
+# Si hay UFW_ADMIN_IP se restringe a ella; sin ella queda abierto y se avisa.
+if [ -n "$ADMIN_IP" ]; then
+    ufw allow proto tcp from "$ADMIN_IP" to any port 10000 comment 'webmin admin' >/dev/null
+    log "webmin 10000/tcp permitido solo desde $ADMIN_IP"
+else
+    ufw allow 10000/tcp comment 'webmin (restringir por IP)' >/dev/null
+    log "AVISO: webmin 10000/tcp abierto a cualquiera; fija UFW_ADMIN_IP para restringirlo"
+fi
+
 # ── 4. Puertos extra declarados ──────────────────────────────────────────────
 if [ -n "$EXTRA" ]; then
     for p in ${EXTRA//,/ }; do

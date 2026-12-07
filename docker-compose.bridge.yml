@@ -16,6 +16,7 @@ services:
       - "80:80"
       - "443:443"
       - "2222:22"
+      - "10000:10000"          # Webmin (HTTPS propio); ver SECURITY.md §7
       # Rangos si de verdad necesitas muchos puertos (cada rango es una regla DNAT):
       # - "3000-3010:3000-3010"
     environment:

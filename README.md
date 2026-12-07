@@ -120,6 +120,28 @@ docker exec minivps sh -c 'rm -f /etc/nginx/sites-enabled/api.conf \
   && nginx -t && systemctl reload nginx'
 ```
 
+## Webmin (puerto 10000)
+
+Webmin viene **instalado y habilitado**: escucha en `10000` con TLS propio, así que no pasa
+por nginx ni por el WAF (`sites-enabled` no lo afecta).
+
+```bash
+# contraseña de root (sin ella no hay login: de fábrica está bloqueada)
+docker exec -it minivps passwd root
+
+# comprobaciones
+docker exec minivps systemctl is-active webmin        # active
+docker exec minivps ss -lnt | grep 10000              # 0.0.0.0:10000
+curl -k -o /dev/null -w '%{http_code}\n' https://<ip>:10000/   # 200
+```
+
+- Compose en bridge: publica `10000:10000`. Con `network_mode: host` ya está accesible.
+- UFW: abre 10000 **solo desde `UFW_ADMIN_IP`** si está definida; si no, lo abre avisando.
+- Desactivar: `docker exec minivps systemctl disable --now webmin`.
+- Riesgo: Webmin ha tenido CVE de ejecución remota. Restringe el origen por IP, usa
+  contraseña larga y no lo expongas a Internet abierto. Ver
+  [ADR-0007](docs/adr/0007-webmin-en-10000.md) y `SECURITY.md`.
+
 ## Superficie nginx (rutas y para qué sirve cada una)
 
 | Ruta | Uso |
@@ -166,6 +188,7 @@ Un fichero de `stream.d` **debe** terminar en `deny all`.
 | crowdsec-nginx-bouncer | — | bloqueo HTTP (403 / captcha) |
 | crowdsec-firewall-bouncer | — | bloqueo por paquete (nftables) |
 | sshd | 22 | administración |
+| webmin | 10000 | panel de administración (TLS propio, fuera del WAF) |
 | ufw | — | cortafuegos (opt-in con `UFW_ENABLE=1`) |
 
 ## Respaldos de bases de datos

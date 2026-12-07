@@ -41,15 +41,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* \
     && rm -f /etc/nginx/sites-enabled/default
 
-# ── 3. CrowdSec + bouncers ───────────────────────────────────────────────────
+# ── 3. CrowdSec + bouncers + Webmin ──────────────────────────────────────────
 # El postinst consulta systemd por ruta absoluta: se sustituye el binario por un
-# stub durante el build y se restaura al final (systemd ya está instalado).
+# stub durante el build y se restaura al final (systemd ya está instalado). Webmin
+# se instala aquí por el mismo motivo: su postinst también llama a systemctl.
+#
+# Webmin: su repositorio está firmado con una clave DSA-1024 que apt/gpgv modernos
+# rechazan ("untrusted public key algorithm: dsa1024"). Se usa [trusted=yes] sobre
+# HTTPS, que es la vía que documenta el propio vendor para este caso; la alternativa
+# (tar.gz + setup.sh) no crea la unidad systemd que necesitamos.
 RUN cp -a /usr/bin/systemctl /usr/bin/systemctl.real \
  && printf '#!/bin/sh\nexit 0\n' > /usr/bin/systemctl && chmod 0755 /usr/bin/systemctl \
  && curl -fsSL https://install.crowdsec.net | sh \
  && apt-get update \
  && apt-get install -y --no-install-recommends \
         crowdsec crowdsec-nginx-bouncer crowdsec-firewall-bouncer-nftables \
+ && echo "deb [trusted=yes] https://download.webmin.com/download/repository sarge contrib" \
+        > /etc/apt/sources.list.d/webmin.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends webmin \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 
 # ── 4. Hub horneado (0 descargas en el despliegue) ──────────────────────────
@@ -103,13 +113,17 @@ RUN mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/tls 
  && chmod 0755 /usr/local/bin/*.sh /usr/local/bin/vps-add-service /usr/local/bin/vps-del-service \
  && mkdir -p /root/.ssh && chmod 0700 /root/.ssh \
  && ssh-keygen -A \
+ && if grep -q '^port=' /etc/webmin/miniserv.conf; then \
+        sed -i 's/^port=.*/port=10000/' /etc/webmin/miniserv.conf; \
+    else echo 'port=10000' >> /etc/webmin/miniserv.conf; fi \
+ && sed -i 's/^ssl=.*/ssl=1/' /etc/webmin/miniserv.conf \
  && printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' \
         > /etc/ssh/sshd_config.d/10-minivps.conf \
  && chmod 0600 /etc/ssh/sshd_config.d/10-minivps.conf \
  && mv -f /usr/bin/systemctl.real /usr/bin/systemctl \
  && rm -f /usr/sbin/policy-rc.d \
  && systemctl mask unattended-upgrades.service apt-daily.service apt-daily-upgrade.service \
- && systemctl enable crowdsec crowdsec-firewall-bouncer nginx ssh minivps-first-boot.service minivps-ufw.service \
+ && systemctl enable crowdsec crowdsec-firewall-bouncer nginx ssh webmin minivps-first-boot.service minivps-ufw.service \
  && systemctl enable minivps-db-backup.timer
 
 # ── 7. Congelar y adelgazar ────────────────────────────────────────────────
@@ -125,7 +139,7 @@ RUN if [ "$FREEZE" = "1" ]; then \
  && find /var/log -type f -exec truncate -s 0 {} \; 2>/dev/null || true
 
 # ── 8. Metadatos / salud ────────────────────────────────────────────────────
-EXPOSE 80 443 22
+EXPOSE 80 443 22 10000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD curl -fsS -o /dev/null http://127.0.0.1/nginx-health || exit 1
 
