@@ -8,6 +8,9 @@
 #   T4 funciones: nginx+TLS, WAF CrowdSec (200→403→200) y login de Webmin
 #   T5 idempotencia: reinicios y recreación no duplican claves ni re-aprovisionan
 #   T6 registrar una clave NUEVA sin recrear el contenedor (lo que dice el README)
+#   T7 logs: rotación real, retención de 90 días declarada y guardia de disco
+#   T8 usuarios futuros: datos persistentes, cuenta recreada y auditoría de rutas
+#   T9 presupuesto de datos: avisa y falla cuando se supera
 #
 # Uso:
 #   bash scripts/acceptance-lab.sh                        # imagen :latest
@@ -87,6 +90,9 @@ ssh_other_ok() {
     ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile="$WORK/known_hosts" \
         -o ConnectTimeout=8 -i "$WORK/other" -p "$P_SSH" root@127.0.0.1 true 2>/dev/null
 }
+# first-boot es una unidad aparte: el healthcheck puede estar verde antes de que
+# termine de crear usuarios. Sin esta espera el test mide una carrera, no un fallo.
+dx_user_ready() { dx id deploysvc >/dev/null 2>&1; }
 
 # ── Preparación del proyecto aislado ─────────────────────────────────────────
 mkdir -p "$WORK/keys"
@@ -165,7 +171,10 @@ case "$code" in 200|301) ok "sitio HTTPS operativo antes de recrear ($code)" ;; 
 MARKERS="/etc/crowdsec/.acc-mark /etc/minivps/.acc-mark /etc/webmin/.acc-mark /var/webmin/.acc-mark
 /root/.ssh/.acc-mark /etc/nginx/realip.d/.acc-mark /etc/nginx/sites-available/.acc-mark
 /etc/nginx/sites-enabled/.acc-mark /etc/nginx/tls/.acc-mark /var/backups/minivps/.acc-mark
-/var/lib/minivps/.acc-mark /var/log/nginx/.acc-mark /var/www/html/.acc-mark /var/lib/crowdsec/data/.acc-mark"
+/var/lib/crowdsec/.acc-mark /var/log/nginx/.acc-mark /var/www/html/.acc-mark
+/home/.acc-mark /srv/.acc-mark /opt/.acc-mark /var/log/.acc-mark
+/var/lib/minivps/.acc-mark /var/lib/postgresql/.acc-mark /var/lib/mysql/.acc-mark
+/var/lib/redis/.acc-mark"
 for m in $MARKERS; do dx touch "$m" 2>/dev/null || ko "no se pudo marcar $m"; done
 keyhash=$(dx sha256sum /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf 2>/dev/null | cut -d' ' -f1)
 outhash=$(dx sha256sum /root/.ssh/authorized_keys 2>/dev/null | cut -d' ' -f1)
@@ -175,7 +184,7 @@ cs down >/dev/null 2>&1; cs up -d >/dev/null 2>&1
 wait_for healthy 420 healthy && ok "contenedor recreado y healthy" || ko "contenedor recreado no healthy"
 lost=""
 for m in $MARKERS; do dx test -e "$m" 2>/dev/null || lost="$lost $m"; done
-[ -z "$lost" ] && ok "las 14 rutas de estado sobreviven a la recreación" || ko "estado perdido:$lost"
+[ -z "$lost" ] && ok "las 21 rutas de estado sobreviven a la recreación" || ko "estado perdido:$lost"
 dx test -f /var/lib/minivps/.provisioned 2>/dev/null && ok ".provisioned sobrevive (no re-aprovisiona a ciegas)" || ko ".provisioned perdido"
 dx test -f /etc/nginx/sites-available/acc.conf 2>/dev/null && ok "sitio acc.conf sobrevive" || ko "sitio acc.conf perdido"
 dx test -f /etc/nginx/tls/acc.crt 2>/dev/null && ok "certificado TLS sobrevive" || ko "certificado TLS perdido"
@@ -264,6 +273,96 @@ wait_for ssh_other_ok 60 ssh_other_ok && ok "la clave nueva entra SIN recrear el
 n=$(dx grep -c . /root/.ssh/authorized_keys 2>/dev/null | tr -d ' ')
 [ "${n:-0}" -ge 2 ] && ok "authorized_keys tiene las dos claves ($n)" || ko "authorized_keys quedó en ${n:-0}"
 wait_for ssh_ok 60 ssh_ok && ok "la clave original sigue valiendo" || ko "se perdió la clave original al añadir otra"
+
+# ── T7. Logs: rotación, retención de 90 días y guardia de disco ─────────────
+hdr "T7 · logs (rotación, retención y presupuesto)"
+# `command` es un builtin: hay que invocarlo con un shell, `docker exec command`
+# intenta ejecutar un binario llamado «command» y falla siempre.
+dx sh -c 'command -v logrotate >/dev/null' && ok "logrotate instalado en el contenedor" || ko "logrotate AUSENTE: /etc/logrotate.d/* no se ejecuta nunca"
+[ "$(dx systemctl is-active logrotate.timer 2>/dev/null | head -1)" = "active" ] \
+    && ok "logrotate.timer active" || ko "logrotate.timer no está activo"
+[ "$(dx systemctl is-active minivps-log-guard.timer 2>/dev/null | head -1)" = "active" ] \
+    && ok "minivps-log-guard.timer active" || ko "guardia de logs no activa"
+# El glob del proyecto tiene que resolver a algo antes del dry-run: si no, logrotate
+# avisa de un patrón sin coincidencias y el test daría un falso fallo.
+dx sh -c 'mkdir -p /var/log/minivps-apps/acc && : > /var/log/minivps-apps/acc/app.log'
+dx logrotate -d /etc/logrotate.d/minivps >/tmp/lrdry 2>&1
+lrr=$?
+if [ "$lrr" -eq 0 ]; then
+    ok "política de rotación válida (dry-run)"
+else
+    ko "logrotate rechaza la política: $(grep -i 'error' /tmp/lrdry | head -1)"
+    dx sh -c 'true'  # mantener el contenedor accesible para diagnóstico
+fi
+
+# Rotación real: 2 MB en el log del proyecto y forzar el ciclo.
+dx sh -c 'mkdir -p /var/log/minivps-apps/acc && dd if=/dev/zero bs=1M count=2 2>/dev/null | base64 > /var/log/minivps-apps/acc/app.log'
+dx logrotate -f /etc/logrotate.d/minivps >/dev/null 2>&1
+dx sh -c 'ls /var/log/minivps-apps/acc/ | grep -q "^app.log-" ' \
+    && ok "rotación: genera app.log-<fecha>" || ko "no se generó el fichero rotado"
+size=$(dx stat -c %s /var/log/minivps-apps/acc/app.log 2>/dev/null || echo 1)
+[ "${size:-1}" -eq 0 ] && ok "rotación: trunca el original (0 B)" || ko "el log original no se truncó ($size B)"
+nrot=$(dx sh -c 'ls /var/log/minivps-apps/acc/ | grep -c "^app.log-" ')
+[ "${nrot:-0}" -le 90 ] && ok "rotados del proyecto: $nrot (<= 90)" || ko "rotados $nrot > 90"
+
+# Retención configurada de verdad (no solo en la documentación).
+dx grep -q '^MaxRetentionSec=90d' /etc/systemd/journald.conf.d/90-minivps.conf 2>/dev/null \
+    && ok "journald: MaxRetentionSec=90d" || ko "journald sin MaxRetentionSec=90d"
+dx grep -q '^SystemMaxUse=' /etc/systemd/journald.conf.d/90-minivps.conf 2>/dev/null \
+    && ok "journald: tope de espacio declarado" || ko "journald sin SystemMaxUse (sin tope)"
+dx grep -qE 'rotate 90' /etc/logrotate.d/minivps 2>/dev/null \
+    && ok "logrotate: rotate 90 en la política global" || ko "logrotate no tiene rotate 90"
+
+# Guardia: debe borrar un rotado de 100 días y dejar constancia.
+dx sh -c 'echo viejo | gzip > /var/log/minivps-apps/acc/viejo-20250101.gz && touch -d "100 days ago" /var/log/minivps-apps/acc/viejo-20250101.gz'
+dx env LOG_RETENTION_DAYS=90 LOG_JOURNAL_MAX=2G LOG_APPS_MAX_MB=4096 /usr/local/bin/log-guard.sh >/dev/null 2>&1
+rc=$?
+[ "$rc" -eq 0 ] && ok "guardia sale 0 bajo presupuesto" || ko "guardia devolvió $rc"
+dx test ! -e /var/log/minivps-apps/acc/viejo-20250101.gz \
+    && ok "guardia borró el rotado de 100 días (retención efectiva)" || ko "guardia NO borra rotados fuera de retención"
+dx grep -q 'used_before=' /var/lib/minivps/log-guard.log 2>/dev/null \
+    && ok "guardia deja registro de auditoría" || ko "guardia sin registro en /var/lib/minivps/log-guard.log"
+
+# ── T8. Persistencia para usuarios futuros (root y no root) ─────────────────
+hdr "T8 · usuarios futuros: datos persistentes y cuentas recreadas"
+dx sh -c 'grep -q "^deploysvc:" /etc/minivps/users.conf || echo "deploysvc:1500:/bin/bash" >> /etc/minivps/users.conf'
+dx useradd -m -u 1500 -s /bin/bash deploysvc 2>/dev/null
+dx sh -c 'mkdir -p /srv/proyecto && chown deploysvc:deploysvc /srv/proyecto'
+dx su - deploysvc -c 'echo hola > /home/deploysvc/nota.txt && echo estado > /srv/proyecto/datos.txt' 2>/dev/null \
+    && ok "usuario no root escribió en /home y /srv" || ko "no se pudo escribir como usuario no root"
+uid_antes=$(dx id -u deploysvc 2>/dev/null)
+cs down >/dev/null 2>&1; cs up -d >/dev/null 2>&1
+wait_for healthy 420 healthy && ok "contenedor recreado (T8)" || ko "no llega a healthy (T8)"
+dx test -f /home/deploysvc/nota.txt 2>/dev/null && ok "el fichero del usuario sobrevive" || ko "/home/deploysvc/nota.txt perdido"
+dx test -f /srv/proyecto/datos.txt 2>/dev/null && ok "el dato del proyecto en /srv sobrevive" || ko "/srv/proyecto/datos.txt perdido"
+wait_for "cuenta recreada" 90 dx_user_ready && ok "la cuenta se recreó desde /etc/minivps/users.conf" \
+    || ko "la cuenta no se recreó (los ficheros quedarían huérfanos)"
+[ "$(dx id -u deploysvc 2>/dev/null)" = "$uid_antes" ] \
+    && ok "el uid se conserva ($uid_antes): sin huérfanos" || ko "uid distinto: $(dx id -u deploysvc)"
+[ "$(dx stat -c %u /home/deploysvc/nota.txt 2>/dev/null)" = "$uid_antes" ] \
+    && ok "el fichero mantiene su dueño" || ko "el fichero cambió de dueño"
+
+# Auditoría host-side: lo que se escribe FUERA de las raíces debe salir a la luz.
+dx sh -c 'echo fuera > /etc/inventado.conf'
+audit=$(bash "$ROOT/scripts/state-audit.sh" "$C" 2>&1)
+rc=$?
+printf '%s\n' "$audit" | grep -q '/etc/inventado.conf' \
+    && ok "auditoría detecta la escritura fuera de las raíces" || ko "auditoría no detectó /etc/inventado.conf"
+printf '%s\n' "$audit" | grep -q '/home/deploysvc' \
+    && ko "auditoría marca /home (debería estar cubierto)" || ok "auditoría no marca las rutas persistentes"
+[ "$rc" -eq 1 ] && ok "auditoría sale 1 con rutas sin persistir" || ko "auditoría devolvió $rc (esperado 1)"
+dx rm -f /etc/inventado.conf
+
+# ── T9. Presupuesto de datos (no saturación) ─────────────────────────────────
+hdr "T9 · presupuesto de datos"
+dx systemctl is-active minivps-storage-guard.timer >/dev/null 2>&1 \
+    && ok "minivps-storage-guard.timer active" || ko "guardia de datos no activa"
+dx env STORAGE_BUDGET_MB=1 /usr/local/bin/storage-guard.sh >/tmp/sg.out 2>&1; rc=$?
+[ "$rc" -eq 1 ] && ok "presupuesto excedido => sale 1 (queda visible en systemctl)" || ko "con presupuesto 1 MB devolvió $rc"
+dx env STORAGE_BUDGET_MB=8192 /usr/local/bin/storage-guard.sh >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ] && ok "bajo presupuesto => sale 0" || ko "con presupuesto holgado devolvió $rc"
+dx grep -q 'total=' /var/lib/minivps/storage-guard.log 2>/dev/null \
+    && ok "guardia de datos deja registro de auditoría" || ko "sin registro en storage-guard.log"
 
 # ── Resumen ─────────────────────────────────────────────────────────────────
 {

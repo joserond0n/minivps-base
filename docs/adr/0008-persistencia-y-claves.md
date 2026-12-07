@@ -43,6 +43,9 @@ authorized_keys: 1 línea (clave sin mitad privada en el servidor)
    `/etc/crowdsec` entra en la lista porque contiene la clave del bouncer: sin ella nginx
    sigue sirviendo pero **deja de bloquear**.
 
+   > ADR-0009 amplía la lista con `minivps-journal` (`/var/log/journal`) y
+   > `minivps-apps-log` (`/var/log/minivps-apps`): **16 volúmenes** en total.
+
 2. **`./keys` se monta como directorio read-only** en `/etc/minivps/keys:ro`, no como
    fichero. Un bind de fichero inexistente lo crea como directorio y `sshd` deja de leer
    claves: fallo silencioso, mismo síntoma.

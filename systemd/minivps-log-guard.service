@@ -1,0 +1,12 @@
+[Unit]
+Description=Mini-VPS — guardia de logs (retención y presupuesto de disco)
+After=local-fs.target
+# Corre SIEMPRE, no solo si hay presión: es la red que evita el 100 % de disco.
+
+[Service]
+Type=oneshot
+PassEnvironment=LOG_RETENTION_DAYS LOG_JOURNAL_MAX LOG_APPS_MAX_MB
+ExecStart=/usr/local/bin/log-guard.sh
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=25%

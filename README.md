@@ -205,34 +205,74 @@ curl -k -o /dev/null -w '%{http_code}\n' https://<ip>:10000/   # 200
   contraseña larga y no lo expongas a Internet abierto. Ver
   [ADR-0007](docs/adr/0007-webmin-en-10000.md) y `SECURITY.md`.
 
-## Persistencia: qué sobrevive a un reinicio y qué no
+## Persistencia: raíces FHS (usuarios y proyectos futuros incluidos)
 
-El compose declara **14 volúmenes**. Es la diferencia entre «lo configuré» y «lo configuré
-para siempre»:
+Los volúmenes no enumeran rutas sueltas: montan las **raíces** donde vive el estado. Así,
+cualquier usuario o proyecto que aparezca **después** queda cubierto sin tocar el compose.
 
-| Ruta | Contenido que se perdería sin el volumen |
-|---|---|
-| `/etc/crowdsec` | clave del bouncer y acquis — sin ella **los bans dejan de aplicarse** |
-| `/var/lib/crowdsec/data` | decisiones, alertas y hub descargado |
-| `/etc/nginx/sites-available`, `sites-enabled` | sitios publicados |
-| `/etc/nginx/tls` | certificados |
-| `/etc/nginx/realip.d` | IP real del cliente |
-| `/var/log/nginx` | auditoría de accesos (evidencia forense) |
-| `/var/www/html` | contenido servido |
-| `/etc/minivps`, `/var/lib/minivps` | marcas `.provisioned`, `.ssh-admin-managed` |
-| `/var/backups/minivps` | respaldos de `db-backup.sh` |
-| `/root/.ssh` | host keys y claves autorizadas |
-| `/etc/webmin`, `/var/webmin` | configuración y usuarios del panel |
+| Raíz | Qué sobrevive | Por qué así |
+|---|---|---|
+| `/home` | usuarios actuales y **futuros** (`useradd` crea el home dentro) | uid/gid se conservan |
+| `/srv` | proyectos desplegados | convención de servicio en Linux |
+| `/opt` | aplicaciones de terceros | ídem |
+| `/var/log` | nginx, journal y logs de proyectos (con retención de 90 días) | auditoría forense |
+| `/var/lib/crowdsec`, `/var/lib/postgresql`, `/var/lib/mysql`, `/var/lib/redis`, `/var/lib/minivps` | estado de cada servicio | `/var/lib` **no** se monta entero (ver abajo) |
+| `/etc/crowdsec`, `/etc/webmin`, `/etc/minivps`, `/etc/nginx/{sites,tls,realip.d}` | configuración que el operador cambia | el resto de `/etc` debe venir de la imagen |
+| `/var/www/html`, `/var/backups/minivps`, `/root/.ssh` | contenido, respaldos y acceso | — |
 
-Reglas que se derivan de esto:
+**Por qué `/var/lib` no se monta entero:** contiene `dpkg` y `systemd`. Un volumen ahí haría
+que al actualizar la imagen el contenedor siguiera leyendo la base de datos de paquetes
+anterior: paquetes nuevos con registro viejo, sistema inconsistente. Se monta
+`/var/lib/<servicio>`, que es donde de verdad escribe cada base de datos.
 
-- **`docker restart` no es una prueba de persistencia**: conserva la capa escribible y
-  esconde el fallo. La prueba es `docker compose down` (sin `-v`) y `up -d`.
-- **`docker compose down -v` destruye el estado.** Es la única orden que borra los
-  volúmenes; no la uses «para limpiar» sin respaldo.
+**Las cuentas se recrean, los datos no.** `/etc/passwd` tampoco es volumen (misma razón que
+`dpkg`). La lista de usuarios vive en `/etc/minivps/users.conf` y `first-boot` la aplica en
+cada arranque:
+
+```bash
+# /etc/minivps/users.conf  (dentro del contenedor; es volumen)
+deploysvc:1500:/bin/bash
+```
+
+```bash
+docker exec minivps sh -c 'echo "deploysvc:1500:/bin/bash" >> /etc/minivps/users.conf'
+docker restart minivps     # se crea con uid 1500 y su home en el volumen
+```
+
+Reglas que se derivan:
+
+- **`docker restart` no es una prueba de persistencia**: conserva la capa escribible. La prueba
+  es `docker compose down` (sin `-v`) y `up -d`.
+- **`docker compose down -v` destruye el estado**, usuarios incluidos. Es la única orden que
+  borra los volúmenes.
 - Re-ejecutar `install-minivps.sh` **recrea el contenedor y conserva el estado**.
-- Las claves de administración viven en `./keys/authorized_keys` (montado en
-  `/etc/minivps/keys:ro`) y `first-boot` las registra en cada arranque, sin duplicarlas.
+
+### Demostrar que nada importante vive fuera (auditoría)
+
+```bash
+bash scripts/state-audit.sh minivps          # 0 = todo cubierto · 1 = rutas sin persistir
+```
+
+Compara lo que cambió en la capa escribible (`docker diff`) con los montajes declarados y lista
+lo que se perdería. No lo impide: **lo demuestra**. Ruido conocido (`/run`, `/etc/machine-id`,
+`dpkg`) se ignora; se puede ampliar con `/etc/minivps/state-audit.ignore`.
+
+### Presupuesto de datos (que nadie sature el disco)
+
+`minivps-storage-guard.timer` (cada 30 min) mide `/home` + `/srv` + `/opt` + `/var/lib/<servicio>`
+y avisa con los cinco mayores consumidores cuando se pasa. **No borra datos del cliente.**
+
+```bash
+STORAGE_BUDGET_MB=8192     # .env — presupuesto total
+docker exec minivps tail -5 /var/lib/minivps/storage-guard.log
+```
+
+### Migrar una instalación existente
+
+```bash
+bash scripts/migrate-state.sh <proyecto-compose> --dry-run   # ver qué copiaría
+bash scripts/migrate-state.sh <proyecto-compose>             # copiar (no borra los antiguos)
+```
 
 ## Pruebas de aceptación (antes de decir «publicado»)
 
@@ -240,11 +280,55 @@ Reglas que se derivan de esto:
 bash scripts/acceptance-lab.sh --image <imagen> [--keep]
 ```
 
-Ejecuta T1–T5 sobre un contenedor aislado en puertos 58081/58444/59811/51001:
+Ejecuta T0–T7 sobre un contenedor aislado en puertos 58081/58444/59811/51001:
 arranque limpio offline, **login SSH con un cliente real** (y control negativo con una
-clave no registrada), **persistencia frente a recreación**, WAF (200→403→200), login de
-Webmin y doble reinicio sin duplicar claves. Sale `0` solo si todo pasa; la salida se
-pega en [`docs/lab/LAST_TEST_REPORT.md`](docs/lab/LAST_TEST_REPORT.md).
+clave no registrada), **persistencia frente a recreación**, WAF (ban → 403), login de
+Webmin, doble reinicio sin duplicar claves, clave nueva sin recrear y **rotación de logs con
+retención de 90 días**. Sale `0` solo si todo pasa; la salida se pega en
+[`docs/lab/LAST_TEST_REPORT.md`](docs/lab/LAST_TEST_REPORT.md).
+
+## Logs y retención (90 días sin llenar el disco)
+
+Ningún log puede crecer sin techo. Hay tres capas, y las tres se prueban en T7:
+
+| Capa | Qué hace | Dónde |
+|---|---|---|
+| `logrotate` + timer | rota a diario, `rotate 90`, `maxsize 100M`, gzip | `/etc/logrotate.d/minivps` |
+| journald | `MaxRetentionSec=90d` y `SystemMaxUse=2G` | `/etc/systemd/journald.conf.d/90-minivps.conf` |
+| guardia | cada 15 min purga rotados fuera de retención y fuerza rotación/vacuum si se pasa del presupuesto | `minivps-log-guard.timer` → `/usr/local/bin/log-guard.sh` |
+
+Se configura por entorno, sin editar ficheros:
+
+```bash
+# .env
+LOG_RETENTION_DAYS=90      # días que se conserva todo lo rotado
+LOG_JOURNAL_MAX=2G         # tope duro del journal
+LOG_APPS_MAX_MB=1024       # presupuesto de logs de nginx + proyectos
+```
+
+**Regla que no se puede esconder: el tope de espacio gana a los 90 días.** Si un servicio
+escribe más de lo presupuestado, journald borra lo más antiguo antes de los 90 días. Es
+deliberado: prefiero perder log antiguo a tumbar el servidor. Para 90 días duros hay que
+dimensionar (o externalizar los logs).
+
+Cuánto ocupa de verdad (línea de access log ≈250 B, gzip ≈10 % del texto):
+
+| Tráfico | 90 días en texto | 90 días comprimido |
+|---|---|---|
+| 10 k req/día | 0,21 GB | 0,02 GB |
+| 100 k req/día | 2,10 GB | 0,21 GB |
+| 1 M req/día | 20,95 GB | 2,10 GB |
+
+**Convención para cualquier proyecto desplegado dentro:** `vps-add-service` ya le crea
+`/var/log/minivps-apps/<nombre>/` (con volumen propio) y su snippet de rotación. El proyecto
+solo tiene que escribir ahí, o por stdout a journald.
+
+```bash
+# comprobar en cualquier momento
+docker exec minivps logrotate -d /etc/logrotate.d/minivps   # dry-run: qué rotaría
+docker exec minivps journalctl --disk-usage                # cuánto ocupa el journal
+docker exec minivps tail -5 /var/lib/minivps/log-guard.log # qué hizo la guardia
+```
 
 ## Superficie nginx (rutas y para qué sirve cada una)
 

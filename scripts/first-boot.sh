@@ -40,6 +40,62 @@ seed_admin_keys() {
 
 seed_admin_keys
 
+# ── 0b. Política de logs: 90 días y presupuesto de disco ────────────────────
+# Se aplica en cada arranque porque /etc permanece en la imagen (no es volumen):
+# recrear el contenedor vuelve a los valores por defecto del template y el
+# entorno del compose debe poder sobreescribirlos sin editar ficheros a mano.
+apply_log_policy() {
+    local jd=/etc/systemd/journald.conf.d/90-minivps.conf
+    local lr=/etc/logrotate.d/minivps
+    local days="${LOG_RETENTION_DAYS:-90}" changed=0
+    mkdir -p /etc/minivps/logrotate.d /var/log/minivps-apps /var/log/journal
+    if [ -f "$jd" ]; then
+        sed -i "s|^MaxRetentionSec=.*|MaxRetentionSec=${days}d|" "$jd" && changed=1
+        if [ -n "${LOG_JOURNAL_MAX:-}" ]; then
+            sed -i "s|^SystemMaxUse=.*|SystemMaxUse=${LOG_JOURNAL_MAX}|" "$jd"
+        fi
+    fi
+    if [ -f "$lr" ]; then
+        sed -i "s/^\([[:space:]]*\)rotate [0-9][0-9]*/\1rotate ${days}/" "$lr"
+    fi
+    # Un error de sintaxis aquí NO debe romper el arranque: se avisa y se sigue.
+    if logrotate -d "$lr" >/tmp/lr.dry 2>&1; then
+        log "logs: retención ${days}d · journal ${LOG_JOURNAL_MAX:-2G} · apps ${LOG_APPS_MAX_MB:-1024}MB · rotación válida"
+    else
+        log "AVISO: logrotate rechaza la configuración (ver /tmp/lr.dry)"
+    fi
+    [ "$changed" = "1" ] && systemctl restart systemd-journald 2>/dev/null || true
+    systemctl start logrotate.timer minivps-log-guard.timer 2>/dev/null || true
+}
+
+apply_log_policy
+
+# ── 0c. Usuarios persistentes ────────────────────────────────────────────────
+# /home es un volumen (los datos sobreviven), pero /etc/passwd NO: al recrear el
+# contenedor los usuarios desaparecen y los ficheros quedan con un uid huérfano.
+# La lista de usuarios vive en /etc/minivps/users.conf (volumen) y se aplica en
+# cada arranque de forma idempotente. Formato: usuario:uid:shell
+#   deploysvc:1500:/bin/bash
+ensure_users() {
+    local f=/etc/minivps/users.conf u uid sh
+    [ -s "$f" ] || return 0
+    while IFS=: read -r u uid sh || [ -n "${u:-}" ]; do
+        case "${u:-}" in ''|'#'*) continue ;; esac
+        id "$u" >/dev/null 2>&1 && continue
+        if [ -n "${uid:-}" ]; then
+            useradd -m -u "$uid" -s "${sh:-/bin/bash}" "$u" 2>/dev/null \
+                && log "usuario creado: $u (uid $uid)" || log "AVISO: no se pudo crear $u"
+        else
+            useradd -m -s "${sh:-/bin/bash}" "$u" 2>/dev/null \
+                && log "usuario creado: $u" || log "AVISO: no se pudo crear $u"
+        fi
+        # El home puede existir ya en el volumen: se respeta su dueño original.
+        [ -d "/home/$u" ] && chown -R "$u:" "/home/$u" 2>/dev/null || true
+    done < "$f"
+}
+
+ensure_users
+
 [ -f "$MARKER" ] && { log "ya aprovisionado"; exit 0; }
 mkdir -p /var/lib/minivps
 

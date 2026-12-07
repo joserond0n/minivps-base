@@ -1,0 +1,11 @@
+[Unit]
+Description=Mini-VPS — guardia de logs cada 15 minutos
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Unit=minivps-log-guard.service
+
+[Install]
+WantedBy=timers.target

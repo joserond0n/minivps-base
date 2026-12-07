@@ -1,4 +1,85 @@
-# Informe de pruebas — ciclo de aceptación
+# Informe de pruebas — ciclo 1.6.0 (logs + raíces persistentes)
+
+**Fecha:** 2026-12-07 · **Imagen:** `minivps-base:acc5` · **Host:** EliAgentLabServer
+**Comando reproducible:** `bash scripts/acceptance-lab.sh --image minivps-base:acc5`
+
+Ciclo que cierra dos preguntas de operación: «¿los logs pueden llenar el disco?» y «¿lo que
+despliegue cualquier usuario, incluso uno que no existe todavía, sobrevive a reiniciar?».
+
+## Hallazgos de este ciclo (medidos antes del cambio)
+
+| # | Fallo | Evidencia |
+|---|---|---|
+| F6 | **Ningún log se rotaba**: 5 políticas en `/etc/logrotate.d/` y `logrotate` **no instalado** | `command -v logrotate` → ausente; `dpkg -l logrotate` → no instalado |
+| F7 | La política de nginx decía `rotate 14` y nunca se ejecutaba | `cat /etc/logrotate.d/nginx` |
+| F8 | `journald` sin una sola directiva: tope oculto y **sin retención temporal** | `/etc/systemd/journald.conf` vacío de directivas |
+| F9 | `/var/log/journal` fuera de volumen: el journal moría al recrear | `docker inspect` vs. compose |
+| F10 | El compose bridge no limitaba los logs de Docker (`logging:` ausente) | `grep logging docker-compose.bridge.yml` |
+| F11 | Solo rutas enumeradas: un usuario o proyecto nuevo caía fuera | ADR-0008 vs. pregunta del operador |
+| F12 | El snippet por proyecto y el glob global cubrían **el mismo fichero** → `logrotate` fallaba por «duplicate log entry» | lo destapó T7 (2 FAIL) antes de publicar |
+
+## Salida literal de la suite (bloques nuevos)
+
+```
+== T7 · logs (rotación, retención y presupuesto) ==
+  PASS  logrotate instalado en el contenedor
+  PASS  logrotate.timer active
+  PASS  minivps-log-guard.timer active
+  PASS  política de rotación válida (dry-run)
+  PASS  rotación: genera app.log-<fecha>
+  PASS  rotación: trunca el original (0 B)
+  PASS  rotados del proyecto: 1 (<= 90)
+  PASS  journald: MaxRetentionSec=90d
+  PASS  journald: tope de espacio declarado
+  PASS  logrotate: rotate 90 en la política global
+  PASS  guardia sale 0 bajo presupuesto
+  PASS  guardia borró el rotado de 100 días (retención efectiva)
+  PASS  guardia deja registro de auditoría
+
+== T8 · usuarios futuros: datos persistentes y cuentas recreadas ==
+  PASS  usuario no root escribió en /home y /srv
+  PASS  contenedor recreado (T8)
+  PASS  el fichero del usuario sobrevive
+  PASS  el dato del proyecto en /srv sobrevive
+  PASS  la cuenta se recreó desde /etc/minivps/users.conf
+  PASS  el uid se conserva (1500): sin huérfanos
+  PASS  el fichero mantiene su dueño
+  PASS  auditoría detecta la escritura fuera de las raíces
+  PASS  auditoría no marca las rutas persistentes
+  PASS  auditoría sale 1 con rutas sin persistir
+
+== T9 · presupuesto de datos ==
+  PASS  minivps-storage-guard.timer active
+  PASS  presupuesto excedido => sale 1 (queda visible en systemctl)
+  PASS  bajo presupuesto => sale 0
+  PASS  guardia de datos deja registro de auditoría
+
+== RESUMEN ==
+PASS=84 FAIL=0 SKIP=0
+imagen=minivps-base:acc5 puertos=58081/58444/59811/51001
+fecha=2026-12-07T15:40:34Z host=EliAgentLabServer
+RESULTADO: ACEPTADO
+```
+
+T0–T6 (sintaxis, arranque offline, SSH real con control negativo, persistencia de las 21 rutas,
+WAF, Webmin, reinicios y clave nueva) siguen en verde en la misma corrida: **84 checks, 0 fallos**.
+
+## Cómo falló el test antes de fallar el producto
+
+Tres corridas dieron rojo por culpa del propio test y quedó documentado para no repetirlo:
+`command -v` es un builtin y `docker exec` no lo ejecuta; el healthcheck puede estar verde antes
+de que `first-boot` cree el usuario (carrera de 2 s); y `wait_for` recibe primero una descripción,
+así que pasarle el número en su lugar anula el bucle. Las tres se corrigieron en el test.
+
+## Lo que este ciclo no prueba
+
+- Internet en 80/443 y emisión real de Let's Encrypt (VM tras NAT, solo 9808 reenviado).
+- Restauración de un respaldo real (`pg_dump` + restore) contra un motor vivo.
+- Cuota **dura** por usuario (loop ext4): hoy hay presupuesto + alerta, no bloqueo del kernel.
+
+---
+
+# Informe de pruebas — ciclo 1.4.0/1.5.0 (persistencia y claves)
 
 **Fecha:** 2026-12-07 · **Imagen:** `minivps-base:acc2` (1 665 540 033 B · `2e3eab7f5a05`)
 · **Host:** EliAgentLabServer (Docker 29.10.1, 2 vCPU / 7,8 GB)

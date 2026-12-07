@@ -46,6 +46,18 @@ fi
 
 [ -L "$SE" ] || ln -s "$SA" "$SE"
 
+# ── Logs del proyecto ────────────────────────────────────────────────────────
+# El proyecto escribe en /var/log/minivps-apps/<nombre>/, que tiene volumen propio
+# (sobrevive a recrear). La política GLOBAL (/etc/logrotate.d/minivps) ya cubre
+# /var/log/minivps-apps/*/*.log: no se genera un snippet por proyecto porque dos
+# stanzas sobre el mismo fichero hacen que logrotate falle por entrada duplicada.
+LOGDIR=/var/log/minivps-apps/$NAME
+RET="${LOG_RETENTION_DAYS:-90}"
+mkdir -p "$LOGDIR"
+chown root:adm "$LOGDIR" 2>/dev/null || true
+chmod 0750 "$LOGDIR"
+echo "[vps] logs del proyecto: $LOGDIR (retención ${RET}d, cuota 100M/fichero, rotación global)"
+
 if ! nginx -t 2>/tmp/nginx-t.err; then
     echo "[vps] nginx rechaza la configuración:" >&2
     cat /tmp/nginx-t.err >&2

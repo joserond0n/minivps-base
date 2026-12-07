@@ -31,22 +31,38 @@ services:
       BRAND_NAME: ${BRAND_NAME:-AR Multiservices Int.}
       SSH_ALLOW_PASSWORD: ${SSH_ALLOW_PASSWORD:-0}
       SSH_ROOT_PASSWORD: ${SSH_ROOT_PASSWORD:-}
-    # ── Estado persistente ───────────────────────────────────────────────────
-    # Todo lo que el operador crea DENTRO del contenedor vive aquí. Sin esta lista,
-    # recrear el contenedor (lo que hace el instalador) borraba sitios, claves SSH,
-    # Webmin, backups y marcas de aprovisionamiento. `docker restart` no sirve como
-    # prueba: conserva la capa escribible y oculta el fallo.
+      # Retención de logs: 90 días por defecto, con presupuesto de disco duro.
+      # El tope de espacio gana a los 90 días (ver ADR-0009).
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-90}
+      LOG_JOURNAL_MAX: ${LOG_JOURNAL_MAX:-2G}
+      LOG_APPS_MAX_MB: ${LOG_APPS_MAX_MB:-1024}
+      # Presupuesto de DATOS (usuarios y proyectos). No borra nada: avisa.
+      STORAGE_BUDGET_MB: ${STORAGE_BUDGET_MB:-8192}
+    # ── Estado persistente: raíces FHS ───────────────────────────────────────
+    # Cubren a CUALQUIER usuario y proyecto, presente o futuro: `useradd` crea el
+    # home dentro de /home (volumen), un despliegue escribe en /srv u /opt, y los
+    # servicios guardan en /var/lib/<nombre>. Los uid/gid se conservan.
+    #
+    # /var/lib NO se monta entero a propósito: contiene dpkg y systemd, y un
+    # volumen ahí haría que al actualizar la imagen se leyera la base de datos de
+    # paquetes vieja (sistema inconsistente). Se monta /var/lib/<servicio>.
     volumes:
-      - crowdsec-data:/var/lib/crowdsec/data        # decisiones, alertas, hub descargado
+      - minivps-home:/home                          # usuarios actuales y futuros
+      - minivps-srv:/srv                            # proyectos desplegados
+      - minivps-opt:/opt                            # aplicaciones de terceros
+      - minivps-varlog:/var/log                     # nginx + journal + apps (con rotación 90d)
+      - crowdsec-data:/var/lib/crowdsec             # decisiones, alertas, hub
+      - minivps-state:/var/lib/minivps              # estado propio y marcas
+      - varlib-postgresql:/var/lib/postgresql        # pre-declarado: base de datos
+      - varlib-mysql:/var/lib/mysql                  # pre-declarado: base de datos
+      - varlib-redis:/var/lib/redis                  # pre-declarado: caché
       - crowdsec-etc:/etc/crowdsec                  # clave del bouncer + acquis (sin esto, bans rotos)
       - nginx-tls:/etc/nginx/tls                    # certificados de los sitios
       - nginx-sites:/etc/nginx/sites-available      # un sitio = un fichero
       - nginx-sites-enabled:/etc/nginx/sites-enabled
       - nginx-realip:/etc/nginx/realip.d            # IP real del cliente (generado por entorno)
-      - nginx-logs:/var/log/nginx                   # auditoría forense de accesos
       - www:/var/www/html
       - minivps-etc:/etc/minivps                    # marcas (.provisioned, .ssh-admin-managed)
-      - minivps-state:/var/lib/minivps
       - minivps-backups:/var/backups/minivps        # db-backup.sh
       - ssh-keys:/root/.ssh                         # host keys + authorized_keys
       - webmin-etc:/etc/webmin
@@ -62,6 +78,15 @@ services:
       start_period: 120s
       retries: 3
 
+    # Los logs de stdout del contenedor también ocupan disco: sin este bloque el
+    # json-file de Docker crece sin techo en /var/lib/docker (el compose de host
+    # ya lo tenía; este no).
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
 volumes:
   crowdsec-data:
   crowdsec-etc:
@@ -69,12 +94,18 @@ volumes:
   nginx-sites:
   nginx-sites-enabled:
   nginx-realip:
-  nginx-logs:
   www:
+  minivps-home:
+  minivps-srv:
+  minivps-opt:
+  minivps-varlog:
   minivps-etc:
   minivps-state:
   minivps-backups:
   ssh-keys:
   webmin-etc:
   webmin-var:
+  varlib-postgresql:
+  varlib-mysql:
+  varlib-redis:
 
