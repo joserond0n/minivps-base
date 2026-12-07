@@ -213,8 +213,27 @@ grep -q 'T11 · autodiagnóstico' scripts/acceptance-lab.sh && ok "suite con T11
 grep -q 'T12 · certificados' scripts/acceptance-lab.sh && ok "suite con T12" || bad "la suite no prueba certificados"
 [ -s docs/adr/0011-estabilidad-automatizacion.md ] \
     && ok "ADR-0011 de estabilidad" || bad "falta ADR-0011"
-grep -q 'command -v cron\|install .*cron' Dockerfile && bad "cron instalado: dos planificadores en el mismo contenedor" \
-    || ok "sin cron (un solo planificador: systemd timers)"
+# Cron gestionado (ADR-0012, sustituye al «sin cron» de ADR-0011): existe, pero
+# con dueño por trabajo, lock, catch-up y lint. Un cron crudo sigue siendo un fallo.
+grep -qE '(^|[[:space:]])cron([[:space:]]|\\|$)' Dockerfile \
+    && ok "cron instalado como capa gestionada (ADR-0012)" || bad "cron ausente: cron-run no tendría planificador"
+grep -q 'Restart=always' systemd/dropins/cron.conf 2>/dev/null \
+    && ok "cron con Restart=always (no muere en silencio)" || bad "cron sin Restart=always: muere y nadie lo nota"
+[ -x scripts/cron-lint.sh ] && ok "cron-lint.sh presente y ejecutable" || bad "falta el lint: un crontab roto se instalaría"
+grep -q 'cron-sync.sh' systemd/minivps-cron-sync.service 2>/dev/null \
+    && ok "crontab reaplicado en cada arranque" || bad "el crontab no sobrevive a recrear el contenedor"
+grep -q 'cron-catchup' templates/minivps.crontab 2>/dev/null \
+    && ok "@reboot catch-up declarado" || bad "sin catch-up: lo vencido durante una parada se pierde"
+grep -q 'minivps-cron-sync.service' Dockerfile \
+    && ok "cron-sync habilitado en la imagen" || bad "cron-sync no se habilita"
+grep -q 'flock' scripts/cert.sh \
+    && ok "cert.sh con exclusión mutua (timer vs cron)" || bad "cert renew sin lock: doble renovación y doble gasto de cuota"
+grep -q 'T13 · cron' scripts/acceptance-lab.sh \
+    && ok "suite con T13 (cron)" || bad "la suite no prueba cron"
+[ -s docs/adr/0012-cron-gestionado.md ] \
+    && ok "ADR-0012 de cron gestionado" || bad "falta ADR-0012"
+[ -s docs/operations/CRON.md ] \
+    && ok "runbook de cron" || bad "falta docs/operations/CRON.md"
 grep -q 'max-size' docker-compose.bridge.yml \
     && ok "bridge: logs de Docker con tope" || bad "bridge sin logging: json-file crece sin límite"
 grep -q 'var/log/minivps-apps' scripts/vps-add-service \

@@ -1,4 +1,85 @@
-# Informe de pruebas — ciclo 1.7.0 (estabilidad y automatización)
+# Informe de pruebas — ciclo 1.8.0 (cron gestionado)
+
+**Fecha:** 2026-12-07T19:29:09Z · **Imagen:** `minivps-base:cron1` · **Host:** EliAgentLabServer
+**Comando reproducible:**
+
+```
+bash scripts/acceptance-lab.sh --image minivps-base:cron1 --project cronacc3 \
+     --ports 59092 59462 59522 51112
+```
+
+Ciclo que responde a «quiero crontab dentro del contenedor, que no muera al reiniciar y que los
+trabajos no fallen». Resultado: se instala cron, pero **no crudo** (ADR-0012). Cron y systemd
+conviven con **un dueño por trabajo** y exclusión mutua demostrada donde ambos tocan certificados.
+
+## Lo que el crontab heredado traía y por qué no se instala
+
+| # | Defecto medido | Consecuencia |
+|---|---|---|
+| C1 | el mismo bloque repetido **3 veces** (marcas 09:27 y 09:44) | cada trabajo corría 3× en el mismo minuto |
+| C2 | `@reboot vncserver -localhost no :1@reboot vncserver -localhost no :1` | dos `@reboot` concatenados: comando inválido, no arranca nada |
+| C3 | `certbot renew --force-renewal` cada 30 días | Let's Encrypt: 5 certificados duplicados/semana × 3 copias = bloqueo |
+| C4 | `acme.sh --cron --force --ecc` en paralelo a certbot | dos clientes ACME sobre el mismo reto del puerto 80 |
+| C5 | `0 4 */30 * *` | `*/30` en día-del-mes = días **1 y 31**, no «cada 30 días» |
+| C6 | `~/.acme.sh/acme.sh` | el shell de cron no expande `~`; y acme.sh no está en la imagen |
+| C7 | VNC con `-localhost no` y sin contraseña | escritorio remoto abierto en el borde del WAF |
+
+El lint los rechaza **todos** (verificado en T13, no en prosa).
+
+## Cómo queda
+
+| Pieza | Qué resuelve | Medido en |
+|---|---|---|
+| `cron.service` + `Restart=always` | crond muerto vuelve en 3 s en vez de dejar de programar en silencio | T13 (`SIGKILL` → activo) |
+| crontab en volumen + `cron-sync` en cada arranque | el spool no es volumen: sin esto desaparecía al recrear | T3 + T13 (spool == fuente) |
+| `cron-lint` | rechaza duplicados, `--force-renewal`, `~`, rutas relativas y trabajos sin envoltorio; **no instala** lo que falla | T13 (hash del spool intacto) |
+| `cron-run` | `flock` (sin solapes), `timeout`, reintentos, log y alerta | T13 (segunda copia OMITIDA; fallo → `failures.log`) |
+| `@reboot cron-catchup` | recupera lo vencido con el contenedor parado (el `Persistent=true` que cron no tiene) | T13 (vencido → ejecuta; al día → no) |
+| `flock` dentro de `cert.sh renew` | timer, cron y ejecución manual se excluyen: coincidir no gasta cuota | T12 + T13 |
+
+## Salida literal del bloque nuevo
+
+```
+== T13 · cron gestionado (persistente, sin duplicados y sin solapes) ==
+  [32mPASS[0m  cron habilitado en el arranque
+  [32mPASS[0m  cron activo
+  [32mPASS[0m  cron con Restart=always (no muere en silencio)
+  [32mPASS[0m  crontab presente en el spool tras la recreación de T3
+  [32mPASS[0m  spool idéntico a la fuente del volumen (salvo CRON_TZ resuelto)
+  [32mPASS[0m  el lint acepta el crontab instalado
+  [32mPASS[0m  @reboot catch-up instalado
+  [32mPASS[0m  el lint rechaza duplicado + --force-renewal (rc=1)
+  [32mPASS[0m  explica el duplicado
+  [32mPASS[0m  explica el --force-renewal
+  [32mPASS[0m  avisa del */30 en día del mes
+  [32mPASS[0m  crontab inválido rechazado: el anterior se conserva
+  [32mPASS[0m  el rechazo queda en failures.log (no en silencio)
+  [32mPASS[0m  crontab bueno restaurado y reinstalado
+  [32mPASS[0m  la segunda copia sale 0 (omitir no es fallar)
+  [32mPASS[0m  el solape se registra como OMITIDO
+  [32mPASS[0m  un trabajo fallido sale 1 (no en silencio)
+  [32mPASS[0m  el fallo llega a failures.log
+  [32mPASS[0m  el fallo queda en cron.log
+  [32mPASS[0m  catch-up detecta la renovación vencida
+  [32mPASS[0m  catch-up no repite lo que está al día
+  [32mPASS[0m  cron vuelve solo tras SIGKILL (Restart=always)
+
+== RESUMEN ==
+PASS=135 FAIL=0 SKIP=0
+imagen=minivps-base:cron1 puertos=59092/59462/59522/51112
+fecha=2026-12-07T19:29:09Z host=EliAgentLabServer
+RESULTADO: ACEPTADO
+```
+
+## Historial de este informe
+
+- ciclo 1.8.0 (este): 135 PASS · cron gestionado.
+- ciclo 1.7.0: 109 PASS · estabilidad y automatización sin cron (ADR-0011, punto 1 reemplazado
+  por ADR-0012).
+
+---
+
+# Informe de pruebas — ciclo 1.7.0 (histórico) (estabilidad y automatización)
 
 **Fecha:** 2026-12-07 · **Imagen:** `minivps-base:acc7` · **Host:** EliAgentLabServer
 **Comando reproducible:**

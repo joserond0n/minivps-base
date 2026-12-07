@@ -330,11 +330,15 @@ docker exec minivps journalctl --disk-usage                # cuánto ocupa el jo
 docker exec minivps tail -5 /var/lib/minivps/log-guard.log # qué hizo la guardia
 ```
 
-## Estabilidad y automatización (sin cron)
+## Estabilidad y automatización (dos planificadores, un dueño por trabajo)
 
-**No hay cron, y no hace falta.** El PID 1 es systemd y el planificador son los timers: se
-habilitan en la imagen, sobreviven al reinicio y comparten journal, dependencias y `OnFailure`.
-Instalar cron añadiría un segundo planificador y un proceso más que puede morir en silencio.
+El PID 1 es systemd y **la infraestructura corre en timers**: se habilitan en la imagen,
+sobreviven al reinicio y comparten journal, dependencias y `OnFailure`.
+
+Además hay **cron** para los certificados y los trabajos del operador (ADR-0012), pero no
+crudo: cada línea pasa por `cron-run`, que aporta `flock` (sin solapes), `timeout`,
+reintentos y alerta a `failures.log`. El crontab vive en el volumen y se reinstala en cada
+arranque, porque `/var/spool/cron` **no** es volumen: sin ese paso desaparecía al recrear.
 
 | Timer / unidad | Cadencia | Para qué |
 |---|---|---|
@@ -345,6 +349,27 @@ Instalar cron añadiría un segundo planificador y un proceso más que puede mor
 | `minivps-log-guard` | 15 min | retención de 90 días y presupuesto de logs |
 | `minivps-storage-guard` | 30 min | presupuesto de datos (`/home`, `/srv`, `/opt`, `/var/lib`) |
 | `logrotate` | diario | rotación con `rotate 90` |
+
+### Cron (gestionado, no crudo)
+
+| Trabajo | Cadencia | Para qué |
+|---|---|---|
+| `cert-renew` | 04:17 y 16:17 | `certbot renew` — solo actúa si faltan <30 días |
+| `cert-deploy` | 05:37 | copia a `/etc/nginx/tls`, `nginx -t` y reload |
+| `@reboot cron-catchup` | cada arranque | recupera lo vencido con el contenedor parado |
+
+```bash
+docker exec -it minivps nano /etc/minivps/cron/minivps.crontab   # ÚNICO punto de edición
+docker exec minivps cron-sync.sh                                 # valida e instala ya
+docker exec minivps tail -20 /var/log/minivps/cron.log
+docker exec minivps systemctl status cron                        # debe estar active
+```
+
+`cron-lint.sh` rechaza duplicados, `--force-renewal` (Let's Encrypt limita a **5 certificados
+duplicados por semana**), rutas con `~` y trabajos sin `cron-run`. Si el fichero no pasa el
+lint, **no se instala**: se conserva el anterior y queda en `failures.log`. La renovación de
+certificados tiene exclusión mutua real con el timer (`flock` dentro de `cert.sh`), así que
+coincidir no gasta cuota. Detalle completo: [`docs/operations/CRON.md`](docs/operations/CRON.md).
 
 ### Si un servicio muere
 
@@ -391,6 +416,8 @@ docker exec minivps systemctl list-timers --all      # qué corre y cuándo
 docker exec minivps tail -5 /var/lib/minivps/selftest.log
 docker exec minivps tail -5 /var/lib/minivps/health-guard.log
 docker exec minivps tail -5 /var/lib/minivps/failures.log
+docker exec minivps systemctl status cron                    # cron vivo
+docker exec minivps tail -5 /var/log/minivps/cron.log        # qué corrió y cómo acabó
 ```
 
 ## Superficie nginx (rutas y para qué sirve cada una)

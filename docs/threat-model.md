@@ -50,6 +50,18 @@ su contramedida o con la razón por la que se acepta.
 5. **Tras un `docker build`, la clave del bouncer se regenera** si se reconstruye sin el
    volumen de datos; el primer arranque la vuelve a crear, pero los bans previos se pierden.
 
+6. **Cron como ejecución programada de root (ADR-0012).** Un crontab es ejecución
+   arbitraria como root a una hora fija: quien pueda escribir en
+   `/etc/minivps/cron/minivps.crontab` (volumen) ya es root, así que no añade una vía
+   nueva de escalada, pero **sí** añade persistencia silenciosa. Mitigación: el fichero es
+   el único punto de edición, el lint rechaza trabajos sin `cron-run` y cada ejecución deja
+   rastro en `/var/log/minivps/cron.log` (rota) y en el journal. Auditar con
+   `grep -c . /var/spool/cron/crontabs/root` y `diff` contra el volumen.
+7. **VNC desactivado por defecto.** `vnc-start.sh` no arranca sin `ENABLE_VNC=1`,
+   `vncserver` instalado y `/root/.vnc/passwd`. Si se habilita con `VNC_BIND=no`, queda un
+   escritorio remoto sin MFA expuesto: es una decisión del operador, no un valor por defecto,
+   y por eso el lint lo bloquea en el crontab mientras `ENABLE_VNC` no sea 1.
+
 ## Lo que este proyecto NO protege
 
 - Ataques a la capa TCP distintas de fuerza bruta/reputación (para eso, firewall del host).

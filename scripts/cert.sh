@@ -67,6 +67,11 @@ case "$cmd" in
         deploy
         ;;
     renew)
+        # Exclusión mutua: el timer (00:17/12:17), el cron (04:17/16:17) y un
+        # `cert.sh renew` a mano pueden coincidir. Dos renovaciones simultáneas
+        # gastan cuota del proveedor y escriben el mismo estado a la vez.
+        exec 8>/run/minivps-cert-renew.lock
+        flock -n 8 || { log "renovación ya en curso en otro proceso: se omite"; exit 0; }
         DRY=""
         [ "${1:-}" = "--dry-run" ] && DRY="--dry-run"
         command -v certbot >/dev/null || die "certbot no está instalado"

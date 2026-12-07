@@ -40,6 +40,8 @@ services:
       STORAGE_BUDGET_MB: ${STORAGE_BUDGET_MB:-8192}
       # Certificados: correo de registro ACME para cert.sh / certbot.
       ACME_EMAIL: ${ACME_EMAIL:-}
+      TZ: ${TZ:-UTC}
+      ENABLE_VNC: ${ENABLE_VNC:-0}
     # ── Estado persistente: raíces FHS ───────────────────────────────────────
     # Cubren a CUALQUIER usuario y proyecto, presente o futuro: `useradd` crea el
     # home dentro de /home (volumen), un despliegue escribe en /srv u /opt, y los

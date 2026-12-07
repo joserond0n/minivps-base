@@ -35,6 +35,9 @@ services:
       LOG_APPS_MAX_MB: ${LOG_APPS_MAX_MB:-1024}
       STORAGE_BUDGET_MB: ${STORAGE_BUDGET_MB:-8192}
       ACME_EMAIL: ${ACME_EMAIL:-}
+      # Zona horaria del contenedor Y del crontab (cron-sync sustituye @TZ@).
+      TZ: ${TZ:-UTC}
+      ENABLE_VNC: ${ENABLE_VNC:-0}
 
     # ── Estado persistente: raíces FHS ───────────────────────────────────────
     # Cubren a CUALQUIER usuario y proyecto dentro del contenedor, presente o

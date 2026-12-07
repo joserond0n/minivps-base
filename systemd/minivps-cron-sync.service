@@ -1,0 +1,17 @@
+[Unit]
+Description=Mini-VPS — instala el crontab gestionado en el spool (volumen → /var/spool/cron)
+Documentation=file:/usr/local/share/doc/minivps/CRON.md
+# /var/spool/cron no es volumen: sin este paso, recrear el contenedor borra el
+# crontab y parece que cron se murió. Corre en CADA arranque, antes de cron.
+After=local-fs.target
+Before=cron.service
+ConditionPathExists=/etc/minivps
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/cron-sync.sh
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

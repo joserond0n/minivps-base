@@ -2,6 +2,41 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.8.0] — 2026-12-07
+
+### Añadido
+
+- **Cron gestionado (ADR-0012).** `cron.service` con drop-in `Restart=always`/`RestartSec=3`
+  y `OnFailure=minivps-alert@`: si crond muere, vuelve en 3 s y queda registrado. Sustituye
+  el «no se instala cron» de ADR-0011 por «un dueño por trabajo, con exclusión mutua».
+- **Crontab persistente**: fuente de verdad en el volumen (`/etc/minivps/cron/minivps.crontab`);
+  `minivps-cron-sync.service` lo valida e instala en `/var/spool/cron/crontabs/root` en cada
+  arranque — el spool no es volumen y antes se perdía al recrear el contenedor.
+- **`cron-run`**: envoltorio único con `flock` por trabajo (la segunda copia se omite y sale 0),
+  `timeout --kill-after`, reintentos con espera creciente, `/var/log/minivps/cron.log` (rota a
+  26 semanas) y alerta a `failures.log` + journal al agotar los intentos.
+- **`cron-lint.sh`**: gate del crontab. Rechaza trabajos duplicados, `--force-renewal`,
+  `acme.sh --force`, rutas con `~`, programas relativos, trabajos sin `cron-run` y VNC sin
+  `ENABLE_VNC=1`; avisa de `*/N` en día-del-mes, falta de `CRON_TZ` y de `MAILTO=""`.
+  Si no pasa, no se instala: se conserva el crontab anterior.
+- **`cron-catchup.sh`** (`@reboot`): recupera lo vencido con el contenedor parado, que es el
+  `Persistent=true` que cron no tiene. Tabla en `/etc/minivps/cron/catchup.conf`.
+- **`vnc-start.sh`** (opt-in, desactivado): exige `ENABLE_VNC=1`, `vncserver` y
+  `/root/.vnc/passwd`; escucha en loopback por defecto.
+- **T13** en la suite de aceptación: 15 comprobaciones de cron (persistencia, rechazo de
+  duplicados, `flock`, alerta de fallo, catch-up, vuelta tras `SIGKILL`).
+- `docs/operations/CRON.md` y `docs/adr/0012-cron-gestionado.md`.
+
+### Corregido
+
+- **Doble renovación → cuota de Let's Encrypt.** `cert.sh renew` toma `flock` sobre
+  `/run/minivps-cert-renew.lock`: el timer (00:17/12:17), el cron (04:17/16:17) y una
+  ejecución manual ya no pueden solaparse.
+- **Crontab heredado con defectos reales**: bloque repetido tres veces, dos `@reboot`
+  concatenados, `--force-renewal` (5 certificados duplicados/semana), `*/30` en el campo
+  día-del-mes (días 1 y 31, no «cada 30 días»), `~/.acme.sh` sin expandir y VNC abierto.
+  Ninguno se instala: los rechaza el lint.
+
 ## [1.7.0] — 2026-12-07
 
 ### Corregido

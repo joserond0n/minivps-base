@@ -14,6 +14,7 @@
 #   T10 autocuración: nginx vuelve solo tras morir, health-guard levanta lo parado
 #   T11 autodiagnóstico: detecta un certificado a punto de caducar
 #   T12 certificados: cert.sh y certbot presentes y con fallo claro sin ACME_EMAIL
+#   T13 cron gestionado: sobrevive a recrear, no muere, rechaza duplicados y no se solapa
 #
 # Uso:
 #   bash scripts/acceptance-lab.sh                        # imagen :latest
@@ -441,6 +442,87 @@ out=$(dx env -u ACME_EMAIL /usr/local/bin/cert.sh issue ejemplo.local 2>&1); rc=
     && ok "sin ACME_EMAIL falla con mensaje claro (no a medias)" \
     || ko "sin ACME_EMAIL: rc=$rc, salida inesperada"
 dx test -f /etc/letsencrypt/.acc-mark && ok "/etc/letsencrypt es persistente" || ko "/etc/letsencrypt no persiste"
+
+# ── T13. Cron gestionado (ADR-0012) ─────────────────────────────────────────
+hdr "T13 · cron gestionado (persistente, sin duplicados y sin solapes)"
+dx systemctl is-enabled cron >/dev/null 2>&1 && ok "cron habilitado en el arranque" || ko "cron no habilitado"
+dx systemctl is-active cron >/dev/null 2>&1  && ok "cron activo" || ko "cron no activo"
+dx sh -c 'systemctl show -p Restart cron | grep -q Restart=always' \
+    && ok "cron con Restart=always (no muere en silencio)" || ko "cron sin Restart=always"
+# Esta suite ya recreó el contenedor en T3: si el spool está, se reaplicó solo.
+dx test -s /var/spool/cron/crontabs/root \
+    && ok "crontab presente en el spool tras la recreación de T3" || ko "el crontab no sobrevivió a recrear"
+# El spool es la fuente con @TZ@ ya sustituido: se compara ignorando esa línea.
+dx bash -c 'diff <(grep -v "^CRON_TZ=" /etc/minivps/cron/minivps.crontab) <(grep -v "^CRON_TZ=" /var/spool/cron/crontabs/root)' >/dev/null 2>&1 \
+    && ok "spool idéntico a la fuente del volumen (salvo CRON_TZ resuelto)" || ko "spool distinto del volumen"
+dx /usr/local/bin/cron-lint.sh /etc/minivps/cron/minivps.crontab >/dev/null 2>&1 \
+    && ok "el lint acepta el crontab instalado" || ko "el lint rechaza su propio crontab"
+dx grep -q '@reboot /usr/local/bin/cron-catchup.sh' /var/spool/cron/crontabs/root \
+    && ok "@reboot catch-up instalado" || ko "falta el @reboot catch-up"
+
+# El crontab heredado (bloque repetido + --force-renewal) DEBE ser rechazado.
+dx sh -c 'cat > /tmp/malo.crontab <<EOF
+SHELL=/bin/bash
+MAILTO=""
+CRON_TZ=UTC
+17 4 * * * /usr/local/bin/cron-run cert-renew --timeout 600 -- /usr/local/bin/cert.sh renew
+17 4 * * * /usr/local/bin/cron-run cert-renew --timeout 600 -- /usr/local/bin/cert.sh renew
+0 4 */30 * * /usr/local/bin/cron-run cert3 --force-renewal --timeout 60 -- /usr/local/bin/cert.sh renew
+EOF'
+out=$(dx /usr/local/bin/cron-lint.sh /tmp/malo.crontab 2>&1); rc=$?
+[ "$rc" -eq 1 ] && ok "el lint rechaza duplicado + --force-renewal (rc=1)" || ko "el lint aceptó el crontab heredado (rc=$rc)"
+printf '%s' "$out" | grep -qi 'duplicado'      && ok "explica el duplicado" || ko "no nombra el duplicado"
+printf '%s' "$out" | grep -qi 'force-renewal'  && ok "explica el --force-renewal" || ko "no nombra el --force-renewal"
+printf '%s' "$out" | grep -q "en el campo"     && ok "avisa del */30 en día del mes" || ko "no avisa del */30"
+
+# Un crontab inválido NO puede pisar el bueno.
+h_before=$(dx sha256sum /var/spool/cron/crontabs/root | cut -d' ' -f1)
+dx sh -c 'cp /tmp/malo.crontab /etc/minivps/cron/minivps.crontab'
+dx /usr/local/bin/cron-sync.sh >/dev/null 2>&1
+h_after=$(dx sha256sum /var/spool/cron/crontabs/root | cut -d' ' -f1)
+[ "$h_before" = "$h_after" ] && ok "crontab inválido rechazado: el anterior se conserva" || ko "un crontab inválido pisó el bueno"
+dx grep -q 'cron-sync' /var/lib/minivps/failures.log 2>/dev/null \
+    && ok "el rechazo queda en failures.log (no en silencio)" || ko "el rechazo no deja rastro"
+dx sh -c 'cp /usr/local/share/minivps/minivps.crontab /etc/minivps/cron/minivps.crontab && cron-sync.sh >/dev/null 2>&1'
+dx bash -c 'diff <(grep -v "^CRON_TZ=" /etc/minivps/cron/minivps.crontab) <(grep -v "^CRON_TZ=" /var/spool/cron/crontabs/root)' >/dev/null 2>&1 \
+    && ok "crontab bueno restaurado y reinstalado" || ko "no se pudo restaurar el crontab"
+
+# flock: dos ejecuciones del MISMO nombre no se solapan; la segunda se omite (exit 0).
+dx sh -c 'rm -f /var/log/minivps/cron.log'
+dx sh -c 'setsid cron-run solape --timeout 30 -- /bin/sleep 5 >/dev/null 2>&1 < /dev/null & echo lanzado' >/dev/null
+sleep 2
+rc2=$(dx sh -c 'cron-run solape --timeout 30 -- /bin/sleep 5 >/dev/null 2>&1; echo $?')
+[ "$rc2" = "0" ] && ok "la segunda copia sale 0 (omitir no es fallar)" || ko "la segunda copia salió $rc2"
+dx grep -q 'OMITIDO solape' /var/log/minivps/cron.log 2>/dev/null \
+    && ok "el solape se registra como OMITIDO" || ko "el solape no queda registrado"
+sleep 5
+
+# Un trabajo que falla agota reintentos, alerta y sale 1.
+rcf=$(dx sh -c 'cron-run fallo --retries 0 --timeout 10 -- /bin/false >/dev/null 2>&1; echo $?')
+[ "$rcf" = "1" ] && ok "un trabajo fallido sale 1 (no en silencio)" || ko "un trabajo fallido salió $rcf"
+dx grep -q 'cron:fallo' /var/lib/minivps/failures.log 2>/dev/null \
+    && ok "el fallo llega a failures.log" || ko "el fallo no llegó a failures.log"
+dx grep -q 'FALLIDO fallo' /var/log/minivps/cron.log 2>/dev/null \
+    && ok "el fallo queda en cron.log" || ko "el fallo no queda en cron.log"
+
+# Catch-up: lo vencido durante una parada se recupera en @reboot.
+dx sh -c 'mkdir -p /var/lib/minivps/cron/state && date -d "3 days ago" +%s > /var/lib/minivps/cron/state/cert-renew.last'
+out=$(dx /usr/local/bin/cron-catchup.sh 2>&1)
+printf '%s' "$out" | grep -q 'cert-renew vencido' \
+    && ok "catch-up detecta la renovación vencida" || ko "catch-up no detectó la renovación vencida"
+dx sh -c 'date +%s > /var/lib/minivps/cron/state/cert-renew.last'
+out=$(dx /usr/local/bin/cron-catchup.sh 2>&1)
+printf '%s' "$out" | grep -q 'cert-renew al día' \
+    && ok "catch-up no repite lo que está al día" || ko "catch-up repite trabajos al día"
+
+# cron debe volver solo si muere.
+dx systemctl kill -s SIGKILL cron >/dev/null 2>&1
+back=0
+for _i in $(seq 1 20); do
+    if dx systemctl is-active cron >/dev/null 2>&1; then back=1; break; fi
+    sleep 1
+done
+[ "$back" -eq 1 ] && ok "cron vuelve solo tras SIGKILL (Restart=always)" || ko "cron NO vuelve tras SIGKILL"
 
 # ── Resumen ─────────────────────────────────────────────────────────────────
 {
