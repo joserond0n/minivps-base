@@ -31,9 +31,30 @@ services:
       BRAND_NAME: ${BRAND_NAME:-AR Multiservices Int.}
       SSH_ALLOW_PASSWORD: ${SSH_ALLOW_PASSWORD:-0}
       SSH_ROOT_PASSWORD: ${SSH_ROOT_PASSWORD:-}
+    # ── Estado persistente ───────────────────────────────────────────────────
+    # Todo lo que el operador crea DENTRO del contenedor vive aquí. Sin esta lista,
+    # recrear el contenedor (lo que hace el instalador) borraba sitios, claves SSH,
+    # Webmin, backups y marcas de aprovisionamiento. `docker restart` no sirve como
+    # prueba: conserva la capa escribible y oculta el fallo.
     volumes:
-      - crowdsec-data:/var/lib/crowdsec/data
-      - nginx-tls:/etc/nginx/tls
+      - crowdsec-data:/var/lib/crowdsec/data        # decisiones, alertas, hub descargado
+      - crowdsec-etc:/etc/crowdsec                  # clave del bouncer + acquis (sin esto, bans rotos)
+      - nginx-tls:/etc/nginx/tls                    # certificados de los sitios
+      - nginx-sites:/etc/nginx/sites-available      # un sitio = un fichero
+      - nginx-sites-enabled:/etc/nginx/sites-enabled
+      - nginx-realip:/etc/nginx/realip.d            # IP real del cliente (generado por entorno)
+      - nginx-logs:/var/log/nginx                   # auditoría forense de accesos
+      - www:/var/www/html
+      - minivps-etc:/etc/minivps                    # marcas (.provisioned, .ssh-admin-managed)
+      - minivps-state:/var/lib/minivps
+      - minivps-backups:/var/backups/minivps        # db-backup.sh
+      - ssh-keys:/root/.ssh                         # host keys + authorized_keys
+      - webmin-etc:/etc/webmin
+      - webmin-var:/var/webmin
+      # Claves de administración montadas desde el host. Es un DIRECTORIO, no un
+      # fichero: un bind de fichero inexistente lo crea como directorio y sshd deja
+      # de leer claves (fallo silencioso -> Permission denied).
+      - ./keys:/etc/minivps/keys:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/nginx-health"]
       interval: 30s
@@ -43,4 +64,17 @@ services:
 
 volumes:
   crowdsec-data:
+  crowdsec-etc:
   nginx-tls:
+  nginx-sites:
+  nginx-sites-enabled:
+  nginx-realip:
+  nginx-logs:
+  www:
+  minivps-etc:
+  minivps-state:
+  minivps-backups:
+  ssh-keys:
+  webmin-etc:
+  webmin-var:
+

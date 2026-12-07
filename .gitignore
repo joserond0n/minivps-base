@@ -21,3 +21,9 @@ __pycache__/
 .vscode/
 .idea/
 *.swp
+
+# Claves públicas de administración: las pone el operador, no se versionan
+keys/
+
+# Salida de la suite de aceptación (evidencia local, no artefacto)
+acceptance-report.txt

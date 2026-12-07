@@ -31,9 +31,26 @@ services:
       SSH_ALLOW_PASSWORD: ${SSH_ALLOW_PASSWORD:-0}
       SSH_ROOT_PASSWORD: ${SSH_ROOT_PASSWORD:-}
 
+    # ── Estado persistente ───────────────────────────────────────────────────
+    # Sin esta lista, recrear el contenedor borraba sitios publicados, claves SSH,
+    # Webmin, backups y marcas de aprovisionamiento. Misma lista que el compose
+    # aislado: los dos modos deben guardar lo mismo (lo vigila el preflight).
     volumes:
       - crowdsec-data:/var/lib/crowdsec/data
+      - crowdsec-etc:/etc/crowdsec
       - nginx-tls:/etc/nginx/tls
+      - nginx-sites:/etc/nginx/sites-available
+      - nginx-sites-enabled:/etc/nginx/sites-enabled
+      - nginx-realip:/etc/nginx/realip.d
+      - nginx-logs:/var/log/nginx
+      - www:/var/www/html
+      - minivps-etc:/etc/minivps
+      - minivps-state:/var/lib/minivps
+      - minivps-backups:/var/backups/minivps
+      - ssh-keys:/root/.ssh
+      - webmin-etc:/etc/webmin
+      - webmin-var:/var/webmin
+      - ./keys:/etc/minivps/keys:ro
 
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/nginx-health"]
@@ -50,4 +67,17 @@ services:
 
 volumes:
   crowdsec-data:
+  crowdsec-etc:
   nginx-tls:
+  nginx-sites:
+  nginx-sites-enabled:
+  nginx-realip:
+  nginx-logs:
+  www:
+  minivps-etc:
+  minivps-state:
+  minivps-backups:
+  ssh-keys:
+  webmin-etc:
+  webmin-var:
+

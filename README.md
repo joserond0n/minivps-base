@@ -25,6 +25,11 @@ curl -fsS http://127.0.0.1/nginx-health
 docker exec minivps ufw status numbered
 ```
 
+> **Nombre del contenedor:** `minivps` en el compose de host
+> (`docker-compose.yml`) y **`minivps-bridge`** en el aislado
+> (`docker-compose.bridge.yml`, el que baja `install-minivps.sh`). Si copias un
+> `docker exec` y responde `No such container`, es esto: no está roto.
+
 ## ⚠️ Antes de habilitar UFW
 
 Con `network_mode: host` el contenedor comparte la pila de red del host: **UFW dentro del
@@ -199,6 +204,47 @@ curl -k -o /dev/null -w '%{http_code}\n' https://<ip>:10000/   # 200
 - Riesgo: Webmin ha tenido CVE de ejecución remota. Restringe el origen por IP, usa
   contraseña larga y no lo expongas a Internet abierto. Ver
   [ADR-0007](docs/adr/0007-webmin-en-10000.md) y `SECURITY.md`.
+
+## Persistencia: qué sobrevive a un reinicio y qué no
+
+El compose declara **14 volúmenes**. Es la diferencia entre «lo configuré» y «lo configuré
+para siempre»:
+
+| Ruta | Contenido que se perdería sin el volumen |
+|---|---|
+| `/etc/crowdsec` | clave del bouncer y acquis — sin ella **los bans dejan de aplicarse** |
+| `/var/lib/crowdsec/data` | decisiones, alertas y hub descargado |
+| `/etc/nginx/sites-available`, `sites-enabled` | sitios publicados |
+| `/etc/nginx/tls` | certificados |
+| `/etc/nginx/realip.d` | IP real del cliente |
+| `/var/log/nginx` | auditoría de accesos (evidencia forense) |
+| `/var/www/html` | contenido servido |
+| `/etc/minivps`, `/var/lib/minivps` | marcas `.provisioned`, `.ssh-admin-managed` |
+| `/var/backups/minivps` | respaldos de `db-backup.sh` |
+| `/root/.ssh` | host keys y claves autorizadas |
+| `/etc/webmin`, `/var/webmin` | configuración y usuarios del panel |
+
+Reglas que se derivan de esto:
+
+- **`docker restart` no es una prueba de persistencia**: conserva la capa escribible y
+  esconde el fallo. La prueba es `docker compose down` (sin `-v`) y `up -d`.
+- **`docker compose down -v` destruye el estado.** Es la única orden que borra los
+  volúmenes; no la uses «para limpiar» sin respaldo.
+- Re-ejecutar `install-minivps.sh` **recrea el contenedor y conserva el estado**.
+- Las claves de administración viven en `./keys/authorized_keys` (montado en
+  `/etc/minivps/keys:ro`) y `first-boot` las registra en cada arranque, sin duplicarlas.
+
+## Pruebas de aceptación (antes de decir «publicado»)
+
+```bash
+bash scripts/acceptance-lab.sh --image <imagen> [--keep]
+```
+
+Ejecuta T1–T5 sobre un contenedor aislado en puertos 58081/58444/59811/51001:
+arranque limpio offline, **login SSH con un cliente real** (y control negativo con una
+clave no registrada), **persistencia frente a recreación**, WAF (200→403→200), login de
+Webmin y doble reinicio sin duplicar claves. Sale `0` solo si todo pasa; la salida se
+pega en [`docs/lab/LAST_TEST_REPORT.md`](docs/lab/LAST_TEST_REPORT.md).
 
 ## Superficie nginx (rutas y para qué sirve cada una)
 

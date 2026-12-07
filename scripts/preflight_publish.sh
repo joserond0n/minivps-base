@@ -39,6 +39,7 @@ fi
 echo "== 3. Artefactos =="
 for f in Dockerfile docker-compose.yml scripts/first-boot.sh scripts/vps-add-service \
          scripts/vps-del-service scripts/vps-admin-access scripts/hub-manifest.txt scripts/disable-console.py \
+         scripts/acceptance-lab.sh \
          templates/nginx.conf templates/site.conf.tpl templates/stream-postgres.conf.example \
          templates/acquis-appsec.yaml systemd/minivps-first-boot.service \
          systemd/minivps-ufw.service; do
@@ -84,12 +85,53 @@ grep -q '"10000:10000"' docker-compose.bridge.yml \
 grep -q '"9809:22"' docker-compose.bridge.yml \
     && ok "compose publica SSH en 9809" || bad "compose sin 9809:22"
 
+echo "== 3c. Estado persistente y acceso (fallos reales ya ocurridos) =="
+# Recrear el contenedor (lo hace install-minivps.sh) borraba todo lo que no
+# estuviera en un volumen: sitios, claves SSH, Webmin, backups. Estos checks
+# impiden reintroducir el fallo aunque alguien reescriba el compose.
+VOLS="crowdsec-data crowdsec-etc nginx-tls nginx-sites nginx-sites-enabled nginx-realip nginx-logs www minivps-etc minivps-state minivps-backups ssh-keys webmin-etc webmin-var"
+for f in docker-compose.yml docker-compose.bridge.yml; do
+    missing=""
+    for v in $VOLS; do
+        grep -qE "^[[:space:]]+- ${v}:" "$f" || missing="$missing $v"
+    done
+    [ -z "$missing" ] && ok "$f declara los 14 volúmenes de estado" \
+        || bad "$f sin volúmenes:$missing (se pierde al recrear)"
+    grep -qE '^[[:space:]]+- \./keys:/etc/minivps/keys:ro' "$f" \
+        && ok "$f monta keys/ (acceso SSH documentado)" \
+        || bad "$f no monta ./keys: el paso 2 del README no hace nada"
+done
+grep -q '/etc/minivps/keys/authorized_keys' scripts/first-boot.sh \
+    && ok "first-boot registra las claves de keys/" \
+    || bad "first-boot no lee keys/authorized_keys (login dará Permission denied)"
+# Si la unidad se condiciona a la marca, no vuelve a ejecutarse y una clave añadida
+# después no se registra nunca: el login sigue fallando en un contenedor "ya bueno".
+# Se ignora el comentario que documenta el porqué (menciona la condición a propósito).
+grep -vE '^[[:space:]]*#' systemd/minivps-first-boot.service | grep -q 'ConditionPathExists=.*provisioned' \
+    && bad "first-boot condicionado a .provisioned: no registrará claves nuevas" \
+    || ok "first-boot corre en cada arranque y respeta la marca por dentro"
+grep -q 'keys/authorized_keys' scripts/install-minivps.sh \
+    && ok "instalador crea keys/authorized_keys" \
+    || bad "instalador no crea keys/ (bind sin origen)"
+[ -s scripts/acceptance-lab.sh ] && ok "suite de aceptación presente" \
+    || bad "falta scripts/acceptance-lab.sh (no hay prueba reproducible)"
+bash -n scripts/acceptance-lab.sh 2>/dev/null && ok "acceptance-lab.sh sintaxis" \
+    || bad "acceptance-lab.sh sintaxis"
+grep -q 'SEED_KEYS_NOT_REQUIRED' scripts/first-boot.sh && bad "marcador de prueba en first-boot" || true
+
 echo "== 4. Evidencias de laboratorio =="
 if grep -qE "EXIT=0|403|200" docs/lab/LAST_TEST_REPORT.md 2>/dev/null; then
     ok "informe de pruebas con resultados"
 else
     bad "el informe de pruebas no tiene resultados medidos"
 fi
+# Un informe sin la salida de la suite no es evidencia: es una narración.
+grep -q 'RESULTADO: ACEPTADO' docs/lab/LAST_TEST_REPORT.md 2>/dev/null \
+    && ok "informe con veredicto de la suite de aceptación" \
+    || bad "el informe no incluye 'RESULTADO: ACEPTADO' de acceptance-lab.sh"
+grep -qE 'PASS=[0-9]+' docs/lab/LAST_TEST_REPORT.md 2>/dev/null \
+    && ok "informe con conteo PASS/FAIL real" \
+    || bad "falta el conteo PASS/FAIL (no hay números que verificar)"
 
 echo
 if [ "$fail" -eq 0 ]; then
