@@ -67,11 +67,11 @@ chown root:crontab "$SPOOL" 2>/dev/null || true
 chmod 1730 "$SPOOL" 2>/dev/null || true
 
 if cmp -s "$TMP" "$SPOOL/root" 2>/dev/null; then
-    log "crontab sin cambios ($(grep -cvE '^[[:space:]]*(#|$)' "$TMP") trabajo(s))"
+    log "crontab sin cambios ($(grep -cvE '^[[:space:]]*(#|$)' "$TMP") línea(s) activa(s)))"
     exit 0
 fi
 
 install -m 0600 -o root -g crontab "$TMP" "$SPOOL/root" || { log "no pude escribir en $SPOOL"; exit 1; }
-log "crontab instalado: $(grep -cvE '^[[:space:]]*(#|$)' "$TMP") trabajo(s), TZ=$TZVAL"
+log "crontab instalado: $(grep -cvE '^[[:space:]]*(#|$)' "$TMP") línea(s) activa(s), TZ=$TZVAL"
 # cron relee el spool cuando cambia su mtime; no hace falta reiniciarlo.
 exit 0

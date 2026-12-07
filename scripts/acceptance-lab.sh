@@ -459,6 +459,9 @@ dx /usr/local/bin/cron-lint.sh /etc/minivps/cron/minivps.crontab >/dev/null 2>&1
     && ok "el lint acepta el crontab instalado" || ko "el lint rechaza su propio crontab"
 dx grep -q '@reboot /usr/local/bin/cron-catchup.sh' /var/spool/cron/crontabs/root \
     && ok "@reboot catch-up instalado" || ko "falta el @reboot catch-up"
+# La herramienta real (no solo el fichero) debe listarlos.
+dx crontab -l 2>/dev/null | grep -q '/usr/local/bin/cron-run' \
+    && ok "crontab -l lista los trabajos" || ko "crontab -l no ve los trabajos"
 
 # El crontab heredado (bloque repetido + --force-renewal) DEBE ser rechazado.
 dx sh -c 'cat > /tmp/malo.crontab <<EOF
