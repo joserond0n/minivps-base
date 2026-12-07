@@ -94,11 +94,18 @@ brand "$TPL/captcha.html" \
 # La imagen NO acepta contraseña de fábrica: root tiene la contraseña bloqueada y
 # sshd solo ofrece publickey. Para entrar con contraseña hay que habilitarlo de
 # forma explícita con SSH_ALLOW_PASSWORD=1 (riesgo aceptado, ver SECURITY.md).
+#
+# Si el operador ya lo gestionó a mano (vps-admin-access deja esta marca), NO se
+# toca: si no, el primer arranque pisaba su configuración y el login volvía a dar
+# "Permission denied (publickey)" sin explicación.
 SSHD_CONF=/etc/ssh/sshd_config.d/10-minivps.conf
 SSHD_BAK=/tmp/10-minivps.conf.bak
+SSH_MANAGED=/etc/minivps/.ssh-admin-managed
 [ -f "$SSHD_CONF" ] && cp -f "$SSHD_CONF" "$SSHD_BAK"
 
-if [ "${SSH_ALLOW_PASSWORD:-0}" = "1" ]; then
+if [ -f "$SSH_MANAGED" ]; then
+    log "SSH: gestionado por vps-admin-access; no se modifica"
+elif [ "${SSH_ALLOW_PASSWORD:-0}" = "1" ]; then
     cat > "$SSHD_CONF" <<'EOF'
 # Generado por first-boot.sh a partir de SSH_ALLOW_PASSWORD=1
 # Acceso por contraseña habilitado para root. Riesgo aceptado y documentado.
