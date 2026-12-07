@@ -53,6 +53,10 @@ command -v sshd >/dev/null || die "sshd no está instalado"
 # encuentra y los ficheros se leen en orden alfabético, así que un 99- NO gana.
 mkdir -p /etc/ssh/sshd_config.d
 cp -f "$SSHD_CONF" "/tmp/sshd.bak.$$" 2>/dev/null || true
+# Marca para que first-boot no vuelva a escribir la config si corre después
+# (era la causa de que el login por contraseña dejara de funcionar solo).
+mkdir -p /etc/minivps
+: > /etc/minivps/.ssh-admin-managed
 cat > "$SSHD_CONF" <<'EOF'
 # Generado por vps-admin-access: acceso de administración garantizado.
 # PermitRootLogin yes permite entrar como root (con contraseña y con clave).
