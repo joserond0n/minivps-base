@@ -30,22 +30,32 @@ services:
       BRAND_NAME: ${BRAND_NAME:-AR Multiservices Int.}
       SSH_ALLOW_PASSWORD: ${SSH_ALLOW_PASSWORD:-0}
       SSH_ROOT_PASSWORD: ${SSH_ROOT_PASSWORD:-}
+      LOG_RETENTION_DAYS: ${LOG_RETENTION_DAYS:-90}
+      LOG_JOURNAL_MAX: ${LOG_JOURNAL_MAX:-2G}
+      LOG_APPS_MAX_MB: ${LOG_APPS_MAX_MB:-1024}
+      STORAGE_BUDGET_MB: ${STORAGE_BUDGET_MB:-8192}
 
-    # ── Estado persistente ───────────────────────────────────────────────────
-    # Sin esta lista, recrear el contenedor borraba sitios publicados, claves SSH,
-    # Webmin, backups y marcas de aprovisionamiento. Misma lista que el compose
-    # aislado: los dos modos deben guardar lo mismo (lo vigila el preflight).
+    # ── Estado persistente: raíces FHS ───────────────────────────────────────
+    # Cubren a CUALQUIER usuario y proyecto dentro del contenedor, presente o
+    # futuro. /var/lib no se monta entero (dpkg/systemd quedarían congelados y la
+    # actualización de imagen rompería el sistema): se monta /var/lib/<servicio>.
     volumes:
-      - crowdsec-data:/var/lib/crowdsec/data
+      - minivps-home:/home
+      - minivps-srv:/srv
+      - minivps-opt:/opt
+      - minivps-varlog:/var/log
+      - crowdsec-data:/var/lib/crowdsec
+      - minivps-state:/var/lib/minivps
+      - varlib-postgresql:/var/lib/postgresql
+      - varlib-mysql:/var/lib/mysql
+      - varlib-redis:/var/lib/redis
       - crowdsec-etc:/etc/crowdsec
       - nginx-tls:/etc/nginx/tls
       - nginx-sites:/etc/nginx/sites-available
       - nginx-sites-enabled:/etc/nginx/sites-enabled
       - nginx-realip:/etc/nginx/realip.d
-      - nginx-logs:/var/log/nginx
       - www:/var/www/html
       - minivps-etc:/etc/minivps
-      - minivps-state:/var/lib/minivps
       - minivps-backups:/var/backups/minivps
       - ssh-keys:/root/.ssh
       - webmin-etc:/etc/webmin
@@ -72,12 +82,18 @@ volumes:
   nginx-sites:
   nginx-sites-enabled:
   nginx-realip:
-  nginx-logs:
   www:
+  minivps-home:
+  minivps-srv:
+  minivps-opt:
+  minivps-varlog:
   minivps-etc:
   minivps-state:
   minivps-backups:
   ssh-keys:
   webmin-etc:
   webmin-var:
+  varlib-postgresql:
+  varlib-mysql:
+  varlib-redis:
 

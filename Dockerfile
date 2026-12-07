@@ -30,16 +30,19 @@ RUN printf 'path-exclude=/usr/share/doc/*\npath-exclude=/usr/share/man/*\npath-e
  && chmod 0755 /usr/sbin/policy-rc.d
 
 # ── 2. Paquetes base (mínimos) ───────────────────────────────────────────────
+# Una sola política de logs: /etc/logrotate.d/nginx (14 días, `invoke-rc.d`) se
+# elimina abajo porque choca con /etc/logrotate.d/minivps (logrotate rechaza
+# entradas duplicadas para los mismos ficheros).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         systemd systemd-sysv dbus \
         nginx libnginx-mod-http-lua libnginx-mod-stream lua-cjson \
         curl ca-certificates gnupg lsb-release \
-        openssl nftables procps iproute2 tar gzip \
+        openssl nftables procps iproute2 tar gzip logrotate \
         python3 openssh-server ufw \
         postgresql-client default-mysql-client zstd \
         build-essential lua5.1-dev liblua5.1-0-dev python3-yaml \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* \
-    && rm -f /etc/nginx/sites-enabled/default
+    && rm -f /etc/nginx/sites-enabled/default /etc/logrotate.d/nginx
 
 # ── 3. CrowdSec + bouncers + Webmin ──────────────────────────────────────────
 # El postinst consulta systemd por ruta absoluta: se sustituye el binario por un
@@ -102,8 +105,16 @@ COPY scripts/vps-del-service /usr/local/bin/vps-del-service
 COPY scripts/vps-admin-access /usr/local/bin/vps-admin-access
 COPY scripts/first-boot.sh   /usr/local/bin/first-boot.sh
 COPY scripts/ufw-setup.sh    /usr/local/bin/ufw-setup.sh
+COPY scripts/log-guard.sh    /usr/local/bin/log-guard.sh
+COPY scripts/storage-guard.sh /usr/local/bin/storage-guard.sh
+COPY templates/logrotate-minivps.conf   /etc/logrotate.d/minivps
+COPY templates/journald-minivps.conf    /etc/systemd/journald.conf.d/90-minivps.conf
 COPY systemd/minivps-first-boot.service /etc/systemd/system/minivps-first-boot.service
 COPY systemd/minivps-ufw.service        /etc/systemd/system/minivps-ufw.service
+COPY systemd/minivps-log-guard.service  /etc/systemd/system/minivps-log-guard.service
+COPY systemd/minivps-log-guard.timer    /etc/systemd/system/minivps-log-guard.timer
+COPY systemd/minivps-storage-guard.service /etc/systemd/system/minivps-storage-guard.service
+COPY systemd/minivps-storage-guard.timer   /etc/systemd/system/minivps-storage-guard.timer
 COPY systemd/minivps-db-backup.service  /etc/systemd/system/minivps-db-backup.service
 COPY systemd/minivps-db-backup.timer    /etc/systemd/system/minivps-db-backup.timer
 COPY scripts/db-backup.sh               /usr/local/bin/db-backup.sh
@@ -111,7 +122,12 @@ COPY scripts/db-backup.sh               /usr/local/bin/db-backup.sh
 RUN mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/tls \
              /etc/nginx/realip.d /etc/nginx/stream.d /etc/nginx/modules /etc/nginx/conf.d \
              /var/www/html /var/log/nginx /var/lib/minivps /etc/minivps \
+             /etc/minivps/logrotate.d /var/log/minivps-apps /var/log/journal \
+             /srv /opt /home \
+ && printf '# Usuarios persistentes — formato: usuario:uid:shell\n# Se aplican en cada arranque (first-boot). Ejemplo:\n# deploysvc:1500:/bin/bash\n' > /etc/minivps/users.conf \
+ && chmod 0644 /etc/minivps/users.conf \
  && chmod 0755 /usr/local/bin/*.sh /usr/local/bin/vps-add-service /usr/local/bin/vps-del-service /usr/local/bin/vps-admin-access \
+ && chmod 0644 /etc/logrotate.d/minivps /etc/systemd/journald.conf.d/90-minivps.conf \
  && mkdir -p /root/.ssh && chmod 0700 /root/.ssh \
  && ssh-keygen -A \
  && if grep -q '^port=' /etc/webmin/miniserv.conf; then \
@@ -125,7 +141,7 @@ RUN mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/tls 
  && rm -f /usr/sbin/policy-rc.d \
  && systemctl mask unattended-upgrades.service apt-daily.service apt-daily-upgrade.service \
  && systemctl enable crowdsec crowdsec-firewall-bouncer nginx ssh webmin minivps-first-boot.service minivps-ufw.service \
- && systemctl enable minivps-db-backup.timer
+ && systemctl enable minivps-db-backup.timer logrotate.timer minivps-log-guard.timer minivps-storage-guard.timer
 
 # ── 7. Congelar y adelgazar ────────────────────────────────────────────────
 # apt-mark hold: ningún «apt upgrade» toca lo instalado. Las fuentes se quedan,

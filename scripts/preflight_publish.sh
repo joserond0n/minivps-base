@@ -89,13 +89,13 @@ echo "== 3c. Estado persistente y acceso (fallos reales ya ocurridos) =="
 # Recrear el contenedor (lo hace install-minivps.sh) borraba todo lo que no
 # estuviera en un volumen: sitios, claves SSH, Webmin, backups. Estos checks
 # impiden reintroducir el fallo aunque alguien reescriba el compose.
-VOLS="crowdsec-data crowdsec-etc nginx-tls nginx-sites nginx-sites-enabled nginx-realip nginx-logs www minivps-etc minivps-state minivps-backups ssh-keys webmin-etc webmin-var"
+VOLS="minivps-home minivps-srv minivps-opt minivps-varlog crowdsec-data minivps-state varlib-postgresql varlib-mysql varlib-redis crowdsec-etc nginx-tls nginx-sites nginx-sites-enabled nginx-realip www minivps-etc minivps-backups ssh-keys webmin-etc webmin-var"
 for f in docker-compose.yml docker-compose.bridge.yml; do
     missing=""
     for v in $VOLS; do
         grep -qE "^[[:space:]]+- ${v}:" "$f" || missing="$missing $v"
     done
-    [ -z "$missing" ] && ok "$f declara los 14 volúmenes de estado" \
+    [ -z "$missing" ] && ok "$f declara los 20 volúmenes de estado (21 montajes)" \
         || bad "$f sin volúmenes:$missing (se pierde al recrear)"
     grep -qE '^[[:space:]]+- \./keys:/etc/minivps/keys:ro' "$f" \
         && ok "$f monta keys/ (acceso SSH documentado)" \
@@ -118,6 +118,75 @@ grep -q 'keys/authorized_keys' scripts/install-minivps.sh \
 bash -n scripts/acceptance-lab.sh 2>/dev/null && ok "acceptance-lab.sh sintaxis" \
     || bad "acceptance-lab.sh sintaxis"
 grep -q 'SEED_KEYS_NOT_REQUIRED' scripts/first-boot.sh && bad "marcador de prueba en first-boot" || true
+
+echo "== 3d. Logs y retención (desbordamiento de disco) =="
+# Medido: la imagen traía /etc/logrotate.d/* sin el binario logrotate, así que
+# nada rotaba; journald sin política (sin retención temporal); y /var/log/journal
+# fuera de volumen. Estos checks impiden volver a ese estado.
+grep -q 'tar gzip logrotate' Dockerfile \
+    && ok "Dockerfile instala logrotate" || bad "Dockerfile sin logrotate: las políticas no se ejecutan"
+grep -q 'systemctl enable .*logrotate.timer' Dockerfile \
+    && ok "Dockerfile activa logrotate.timer" || bad "logrotate.timer no se activa"
+grep -q 'systemctl enable .*minivps-log-guard.timer' Dockerfile \
+    && ok "Dockerfile activa la guardia de logs" || bad "minivps-log-guard.timer no se activa"
+grep -q 'rm -f .*/etc/logrotate.d/nginx' Dockerfile \
+    && ok "elimina la política duplicada de nginx (14 días)" || bad "dos políticas para los mismos logs: logrotate las rechaza"
+for f in templates/logrotate-minivps.conf templates/journald-minivps.conf \
+         scripts/log-guard.sh systemd/minivps-log-guard.service systemd/minivps-log-guard.timer; do
+    [ -s "$f" ] && ok "$f" || bad "$f ausente"
+done
+bash -n scripts/log-guard.sh 2>/dev/null && ok "log-guard.sh sintaxis" || bad "log-guard.sh sintaxis"
+grep -q 'rotate 90' templates/logrotate-minivps.conf \
+    && ok "política de rotación: 90 días" || bad "política de rotación sin 90 días"
+grep -q '^MaxRetentionSec=' templates/journald-minivps.conf \
+    && ok "journald con retención temporal" || bad "journald sin MaxRetentionSec"
+grep -q '^SystemMaxUse=' templates/journald-minivps.conf \
+    && ok "journald con tope de espacio" || bad "journald sin SystemMaxUse (crece sin límite)"
+for f in docker-compose.yml docker-compose.bridge.yml; do
+    grep -q 'minivps-varlog:/var/log' "$f" \
+        && ok "$f persiste el journal y todos los logs" || bad "$f: /var/log sin volumen (se pierde al recrear)"
+    grep -q 'minivps-home:/home' "$f" \
+        && ok "$f persiste /home (usuarios futuros)" || bad "$f: /home sin volumen"
+    grep -q 'minivps-srv:/srv' "$f" \
+        && ok "$f persiste /srv (proyectos)" || bad "$f: /srv sin volumen"
+    grep -q 'minivps-opt:/opt' "$f" \
+        && ok "$f persiste /opt (aplicaciones)" || bad "$f: /opt sin volumen"
+    grep -q 'LOG_RETENTION_DAYS' "$f" \
+        && ok "$f: retención configurable" || bad "$f sin LOG_RETENTION_DAYS"
+    grep -q 'STORAGE_BUDGET_MB' "$f" \
+        && ok "$f: presupuesto de datos" || bad "$f sin STORAGE_BUDGET_MB"
+done
+# /var/lib entero NO se monta: contiene dpkg y systemd (la imagen dejaría de
+# actualizarse). Se monta /var/lib/<servicio>.
+grep -qE '^[[:space:]]+- (varlib-varlib|minivps-varlib):/var/lib[[:space:]]*$' docker-compose.yml \
+    && bad "docker-compose.yml monta /var/lib entero: congela dpkg y rompe la actualización" \
+    || ok "/var/lib no se monta entero (correcto)"
+for f in scripts/state-audit.sh scripts/storage-guard.sh scripts/migrate-state.sh \
+         systemd/minivps-storage-guard.service systemd/minivps-storage-guard.timer; do
+    [ -s "$f" ] && ok "$f" || bad "$f ausente"
+done
+bash -n scripts/state-audit.sh 2>/dev/null && ok "state-audit.sh sintaxis" || bad "state-audit.sh sintaxis"
+bash -n scripts/storage-guard.sh 2>/dev/null && ok "storage-guard.sh sintaxis" || bad "storage-guard.sh sintaxis"
+grep -q 'ensure_users' scripts/first-boot.sh \
+    && ok "first-boot recrea usuarios desde users.conf" || bad "usuarios no persistentes: sin ensure_users"
+grep -q '/etc/minivps/users.conf' Dockerfile \
+    && ok "users.conf se siembra en la imagen" || bad "users.conf sin semilla"
+grep -q 'minivps-storage-guard.timer' Dockerfile \
+    && ok "Dockerfile activa la guardia de datos" || bad "storage-guard.timer no se activa"
+grep -q 'T8 · usuarios futuros' scripts/acceptance-lab.sh \
+    && ok "suite con T8 (usuarios)" || bad "la suite no prueba usuarios futuros"
+grep -q 'T9 · presupuesto' scripts/acceptance-lab.sh \
+    && ok "suite con T9 (presupuesto)" || bad "la suite no prueba el presupuesto"
+[ -s docs/adr/0010-persistencia-raices-fhs.md ] \
+    && ok "ADR-0010 de raíces persistentes" || bad "falta ADR-0010"
+grep -q 'max-size' docker-compose.bridge.yml \
+    && ok "bridge: logs de Docker con tope" || bad "bridge sin logging: json-file crece sin límite"
+grep -q 'var/log/minivps-apps' scripts/vps-add-service \
+    && ok "vps-add-service asigna directorio y cuota de logs" || bad "proyectos nuevos sin cuota de logs"
+grep -q 'T7 · logs' scripts/acceptance-lab.sh \
+    && ok "suite con T7 (logs)" || bad "la suite no prueba la rotación"
+[ -s docs/adr/0009-logs-retencion-90-dias.md ] \
+    && ok "ADR-0009 de logs" || bad "falta ADR-0009"
 
 echo "== 4. Evidencias de laboratorio =="
 if grep -qE "EXIT=0|403|200" docs/lab/LAST_TEST_REPORT.md 2>/dev/null; then

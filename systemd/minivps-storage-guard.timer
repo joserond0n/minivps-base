@@ -1,0 +1,11 @@
+[Unit]
+Description=Mini-VPS — presupuesto de datos cada 30 minutos
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=30min
+AccuracySec=2min
+Unit=minivps-storage-guard.service
+
+[Install]
+WantedBy=timers.target

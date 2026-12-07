@@ -59,9 +59,13 @@ Cubre lo que el build no demuestra y que ya falló una vez:
 |---|---|---|
 | T1 | arranque limpio, hub offline | healthy, `.provisioned`, 5 servicios active, 0 llamadas a `api.crowdsec.net` |
 | T2 | acceso con **cliente ssh real** | login publickey OK + control negativo (`Permission denied` con clave no registrada) |
-| T3 | persistencia real (`down` + `up`, sin `-v`) | 14 marcas sobreviven, sitio y cert intactos, clave del bouncer igual, SSH sigue |
+| T3 | persistencia real (`down` + `up`, sin `-v`) | 16 marcas sobreviven, sitio y cert intactos, clave del bouncer igual, SSH sigue |
 | T4 | funciones | ban → 403 y suelta → no 403 sobre `location /`; Webmin `GET → POST → GET` |
 | T5 | idempotencia | 2 reinicios: sin claves duplicadas, `nginx -t` OK, marca respetada |
+| T6 | clave nueva sin recrear | se registra desde `keys/authorized_keys` y entra |
+| T7 | logs | rotación real, `rotate 90`, `MaxRetentionSec=90d`, guardia purga y no deja crecer |
+| T8 | usuarios futuros | usuario no root escribe en `/home` y `/srv`, se recrea el contenedor, datos y uid intactos, auditoría detecta escrituras fuera |
+| T9 | presupuesto de datos | con 1 MB de presupuesto sale 1; con 8 GB sale 0; queda registro |
 
 Trampa medida: **no valides el WAF contra `/nginx-health`**. Ese `location` usa `return
 200` (fase *rewrite*) y esquiva el bouncer por diseño: con el ban activo sigue dando 200.

@@ -4,8 +4,10 @@ on:
   push:
     branches: ["main"]
     paths-ignore: ["docs/**", "**/*.md"]
+  # Sin filtro de rama base: un PR apilado sobre otra rama también debe pasar el
+  # gate. Antes solo corría con base main, así que los PRs encadenados quedaban
+  # sin ninguna comprobación de CI (medido en el PR #7).
   pull_request:
-    branches: ["main"]
   workflow_dispatch:
 
 env:

@@ -1,0 +1,12 @@
+[Unit]
+Description=Mini-VPS — presupuesto de disco para datos (usuarios y proyectos)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+PassEnvironment=STORAGE_BUDGET_MB
+ExecStart=/usr/local/bin/storage-guard.sh
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=20%
+# No borra datos del cliente: si se pasa del presupuesto, avisa y sale 1.

@@ -2,6 +2,63 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.6.0] — 2026-12-07
+
+### Añadido
+
+- **Persistencia por raíces FHS (ADR-0010):** se montan `/home`, `/srv`, `/opt`, `/var/log`,
+  `/root/.ssh` y `/var/lib/<servicio>` en vez de rutas sueltas. Cualquier usuario o proyecto
+  que se cree **después** queda cubierto sin tocar el compose, y los uid/gid se conservan.
+- **Usuarios persistentes:** `/etc/minivps/users.conf` (volumen) + `ensure_users` en
+  `first-boot`. Las cuentas se recrean en cada arranque con el mismo uid, así los ficheros del
+  volumen no quedan huérfanos (`/etc/passwd` no se persiste a propósito: misma razón que dpkg).
+- **`scripts/state-audit.sh`**: auditoría host-side con `docker diff` que lista lo modificado
+  **fuera** de los montajes. No lo impide: lo demuestra. Sale 1 si algo se perdería.
+- **`scripts/storage-guard.sh` + timer**: presupuesto de datos (`STORAGE_BUDGET_MB`, 8 GB por
+  defecto), con los cinco mayores consumidores al avisar. No borra datos del cliente.
+- **`scripts/migrate-state.sh`**: migración de los volúmenes antiguos a las raíces nuevas, con
+  `--dry-run` y sin borrar los antiguos.
+- **T8 y T9 en la suite**: usuario no root escribe en `/home` y `/srv`, se recrea el contenedor
+  y todo sigue (cuenta incluida, mismo uid); la auditoría detecta una escritura en `/etc`; el
+  presupuesto de datos falla cuando corresponde.
+- **21 checks nuevos en el preflight**, incluido uno que **rechaza montar `/var/lib` entero**.
+
+### Cambiado
+
+- Los volúmenes pasan de 16 rutas sueltas a 20 (raíces + servicios pre-declarados).
+  Instalaciones existentes: `bash scripts/migrate-state.sh <proyecto>`.
+
+## [1.5.0] — 2026-12-07
+
+### Corregido
+
+- **Ningún log se rotaba: el disco podía llenarse.** La imagen traía cinco políticas en
+  `/etc/logrotate.d/` (entre ellas la de nginx, con `rotate 14`) pero **`logrotate` no estaba
+  instalado**: nada las ejecutaba. Ahora se instala, se activa `logrotate.timer` y la política
+  de nginx se sustituye por una única de 90 días (ADR-0009).
+- **journald sin política.** Sin `SystemMaxUse` ni `MaxRetentionSec`, el journal crecía hasta
+  un tope oculto (~10 % del FS) y no garantizaba ningún periodo de retención. Ahora
+  `MaxRetentionSec=90d` + `SystemMaxUse=2G` + `SystemKeepFree=1G`.
+- **El journal no sobrevivía a recrear el contenedor.** `/var/log/journal` y
+  `/var/log/minivps-apps` no eran volúmenes, así que «90 días» era imposible de cumplir.
+- **El compose bridge no limitaba los logs de Docker** (`logging:` ausente): el `json-file`
+  crecía sin techo en `/var/lib/docker`. Se añade `max-size: 50m` / `max-file: 5`.
+
+### Añadido
+
+- **`log-guard`** (`minivps-log-guard.timer`, cada 15 min): purga rotados con más de
+  `LOG_RETENTION_DAYS` días, y si los logs superan el presupuesto fuerza `logrotate -f` y
+  `journalctl --vacuum-size`. Deja auditoría en `/var/lib/minivps/log-guard.log` y **sale 1**
+  si no consigue bajar del presupuesto.
+- **Cuota automática por proyecto**: `vps-add-service` crea `/var/log/minivps-apps/<nombre>/`
+  y su snippet en `/etc/minivps/logrotate.d/` (que es volumen y sobrevive a recrear).
+- **Configurable por entorno**: `LOG_RETENTION_DAYS` (90), `LOG_JOURNAL_MAX` (2G),
+  `LOG_APPS_MAX_MB` (1024). `first-boot` los aplica en cada arranque.
+- **T7 en la suite**: rotación real (2 MB → `app.log-<fecha>` + original a 0 B), retención
+  declarada y guardia borrando un rotado de 100 días.
+- **17 checks nuevos en el preflight** (ADR-0009, logrotate, timer, journald, volúmenes,
+  `logging:` del bridge, cuota por proyecto y T7).
+
 ## [1.4.0] — 2026-12-07
 
 ### Corregido
