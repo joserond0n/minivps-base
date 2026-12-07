@@ -330,6 +330,96 @@ docker exec minivps journalctl --disk-usage                # cuánto ocupa el jo
 docker exec minivps tail -5 /var/lib/minivps/log-guard.log # qué hizo la guardia
 ```
 
+## Estabilidad y automatización (dos planificadores, un dueño por trabajo)
+
+El PID 1 es systemd y **la infraestructura corre en timers**: se habilitan en la imagen,
+sobreviven al reinicio y comparten journal, dependencias y `OnFailure`.
+
+Además hay **cron** para los certificados y los trabajos del operador (ADR-0012), pero no
+crudo: cada línea pasa por `cron-run`, que aporta `flock` (sin solapes), `timeout`,
+reintentos y alerta a `failures.log`. El crontab vive en el volumen y se reinstala en cada
+arranque, porque `/var/spool/cron` **no** es volumen: sin ese paso desaparecía al recrear.
+
+| Timer / unidad | Cadencia | Para qué |
+|---|---|---|
+| `minivps-first-boot` | cada arranque | claves, usuarios, política de logs, drop-ins del operador |
+| `minivps-health-guard` | 2 min | **autocuración**: reinicia nginx/CrowdSec/bouncer/Webmin/sshd si están caídos o mudos |
+| `minivps-selftest` | 1 h | certs (<14 días), reloj, disco/inodos, errores del journal |
+| `minivps-cert-renew` | 2×/día | `certbot renew` + despliegue a `/etc/nginx/tls` + reload |
+| `minivps-log-guard` | 15 min | retención de 90 días y presupuesto de logs |
+| `minivps-storage-guard` | 30 min | presupuesto de datos (`/home`, `/srv`, `/opt`, `/var/lib`) |
+| `logrotate` | diario | rotación con `rotate 90` |
+
+### Cron (gestionado, no crudo)
+
+| Trabajo | Cadencia | Para qué |
+|---|---|---|
+| `cert-renew` | 04:17 y 16:17 | `certbot renew` — solo actúa si faltan <30 días |
+| `cert-deploy` | 05:37 | copia a `/etc/nginx/tls`, `nginx -t` y reload |
+| `@reboot cron-catchup` | cada arranque | recupera lo vencido con el contenedor parado |
+
+```bash
+docker exec -it minivps nano /etc/minivps/cron/minivps.crontab   # ÚNICO punto de edición
+docker exec minivps cron-sync.sh                                 # valida e instala ya
+docker exec minivps tail -20 /var/log/minivps/cron.log
+docker exec minivps systemctl status cron                        # debe estar active
+```
+
+`cron-lint.sh` rechaza duplicados, `--force-renewal` (Let's Encrypt limita a **5 certificados
+duplicados por semana**), rutas con `~` y trabajos sin `cron-run`. Si el fichero no pasa el
+lint, **no se instala**: se conserva el anterior y queda en `failures.log`. La renovación de
+certificados tiene exclusión mutua real con el timer (`flock` dentro de `cert.sh`), así que
+coincidir no gasta cuota. Detalle completo: [`docs/operations/CRON.md`](docs/operations/CRON.md).
+
+### Si un servicio muere
+
+Dos capas, y las dos se prueban en T10:
+
+1. **`Restart=always`** por drop-in en `nginx` y `webmin` (venían con `Restart=no`): si el
+   proceso muere, vuelve en 3 s.
+2. **`health-guard`**: si el servicio está «activo» pero ya no responde (`/nginx-health`,
+   LAPI, Webmin), lo reinicia — con cooldown de 5 min por servicio para no entrar en bucle.
+
+Los fallos dejan rastro **persistente** en `/var/lib/minivps/failures.log` (no rota, es
+volumen), porque el journal sí rota y a las 3:00 nadie lo está mirando.
+
+### Certificados (lo que antes se anunciaba y no existía)
+
+```bash
+docker exec -it minivps cert.sh issue erp.cliente.com     # ACME_EMAIL obligatorio en .env
+docker exec minivps cert.sh renew --dry-run               # probar sin gastar límites
+docker exec minivps cert.sh list                          # caducidad de cada certificado
+```
+
+`cert.sh` usa certbot por webroot: el server por defecto ya sirve
+`/.well-known/acme-challenge/`. El resultado se copia a `/etc/nginx/tls/<sitio>.crt|key` y se
+recarga nginx. `/etc/letsencrypt` es volumen, así que la renovación conserva su estado al
+recrear el contenedor.
+
+**Sin dominio público ni 80 alcanzable no hay emisión real** — usa `--staging` o `--dry-run`
+para validar el flujo. Los autofirmados no se renuevan solos: `selftest` avisa 14 días antes.
+
+### Ajustes del cliente que sobreviven
+
+```bash
+# dentro del contenedor, en el volumen /etc/minivps
+echo -e '[Service]\nEnvironment=CERT_WARN_DAYS=30' > /etc/minivps/systemd.d/minivps-selftest.conf
+docker restart minivps     # first-boot lo instala en /etc/systemd/system/<unidad>.d/
+```
+
+Un `systemctl edit` directo se pierde al recrear (`/etc/systemd` no es volumen); este camino no.
+
+### Diagnóstico rápido
+
+```bash
+docker exec minivps systemctl list-timers --all      # qué corre y cuándo
+docker exec minivps tail -5 /var/lib/minivps/selftest.log
+docker exec minivps tail -5 /var/lib/minivps/health-guard.log
+docker exec minivps tail -5 /var/lib/minivps/failures.log
+docker exec minivps systemctl status cron                    # cron vivo
+docker exec minivps tail -5 /var/log/minivps/cron.log        # qué corrió y cómo acabó
+```
+
 ## Superficie nginx (rutas y para qué sirve cada una)
 
 | Ruta | Uso |

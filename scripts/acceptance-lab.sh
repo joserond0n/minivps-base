@@ -11,11 +11,17 @@
 #   T7 logs: rotación real, retención de 90 días declarada y guardia de disco
 #   T8 usuarios futuros: datos persistentes, cuenta recreada y auditoría de rutas
 #   T9 presupuesto de datos: avisa y falla cuando se supera
+#   T10 autocuración: nginx vuelve solo tras morir, health-guard levanta lo parado
+#   T11 autodiagnóstico: detecta un certificado a punto de caducar
+#   T12 certificados: cert.sh y certbot presentes y con fallo claro sin ACME_EMAIL
+#   T13 cron gestionado: sobrevive a recrear, no muere, rechaza duplicados y no se solapa
 #
 # Uso:
 #   bash scripts/acceptance-lab.sh                        # imagen :latest
 #   bash scripts/acceptance-lab.sh --image minivps-base:acc1
 #   bash scripts/acceptance-lab.sh --keep                 # deja el contenedor vivo
+#   bash scripts/acceptance-lab.sh --project mvacc2 --ports 59081 59444 59511 51101
+#                                                          # corrida independiente (no borra nada)
 #   bash scripts/acceptance-lab.sh --ports 58081 58444 59811 51001
 #
 # Sale 0 solo si TODAS las pruebas pasan. Cualquier fallo => exit 1 y NO publicar.
@@ -40,6 +46,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --image) IMAGE="${2:-}"; shift 2 ;;
         --keep)  KEEP=1; shift ;;
+        # Proyecto compose propio: permite repetir la suite sin borrar nada de
+        # una corrida anterior (cada proyecto tiene sus volúmenes).
+        --project) PROJECT="${2:-}"; NAME="mv-$PROJECT"; shift 2 ;;
         --ports) P_HTTP="${2:-}"; P_HTTPS="${3:-}"; P_SSH="${4:-}"; P_WEBMIN="${5:-}"; shift 5 ;;
         --report) REPORT="${2:-}"; shift 2 ;;
         -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
@@ -174,17 +183,19 @@ MARKERS="/etc/crowdsec/.acc-mark /etc/minivps/.acc-mark /etc/webmin/.acc-mark /v
 /var/lib/crowdsec/.acc-mark /var/log/nginx/.acc-mark /var/www/html/.acc-mark
 /home/.acc-mark /srv/.acc-mark /opt/.acc-mark /var/log/.acc-mark
 /var/lib/minivps/.acc-mark /var/lib/postgresql/.acc-mark /var/lib/mysql/.acc-mark
-/var/lib/redis/.acc-mark"
+/var/lib/redis/.acc-mark /etc/letsencrypt/.acc-mark"
 for m in $MARKERS; do dx touch "$m" 2>/dev/null || ko "no se pudo marcar $m"; done
 keyhash=$(dx sha256sum /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf 2>/dev/null | cut -d' ' -f1)
 outhash=$(dx sha256sum /root/.ssh/authorized_keys 2>/dev/null | cut -d' ' -f1)
+# Drop-in del operador: se deja ANTES de recrear para comprobar que sobrevive.
+dx sh -c 'mkdir -p /etc/minivps/systemd.d && printf "[Service]\nEnvironment=CERT_WARN_DAYS=30\n" > /etc/minivps/systemd.d/minivps-selftest.conf'
 
 log "recreando contenedor (docker compose down + up, SIN -v)"
 cs down >/dev/null 2>&1; cs up -d >/dev/null 2>&1
 wait_for healthy 420 healthy && ok "contenedor recreado y healthy" || ko "contenedor recreado no healthy"
 lost=""
 for m in $MARKERS; do dx test -e "$m" 2>/dev/null || lost="$lost $m"; done
-[ -z "$lost" ] && ok "las 21 rutas de estado sobreviven a la recreación" || ko "estado perdido:$lost"
+[ -z "$lost" ] && ok "las 22 rutas de estado sobreviven a la recreación" || ko "estado perdido:$lost"
 dx test -f /var/lib/minivps/.provisioned 2>/dev/null && ok ".provisioned sobrevive (no re-aprovisiona a ciegas)" || ko ".provisioned perdido"
 dx test -f /etc/nginx/sites-available/acc.conf 2>/dev/null && ok "sitio acc.conf sobrevive" || ko "sitio acc.conf perdido"
 dx test -f /etc/nginx/tls/acc.crt 2>/dev/null && ok "certificado TLS sobrevive" || ko "certificado TLS perdido"
@@ -197,7 +208,10 @@ case "$code" in 200|301) ok "sitio sigue respondiendo tras recrear ($code)" ;; *
 wait_for ssh_ok 60 ssh_ok && ok "SSH sigue funcionando tras recrear" || ko "SSH roto tras recrear"
 dx cscli bouncers list -o raw 2>/dev/null | grep -q nginx-bouncer \
     && ok "bouncer de nginx sigue registrado" || ko "bouncer desapareció del LAPI"
-
+# El drop-in dejado en /etc/minivps/systemd.d debe haberse instalado al arrancar.
+dx test -f /etc/systemd/system/minivps-selftest.service.d/50-minivps.conf 2>/dev/null \
+    && ok "drop-in del operador sobrevive a recrear y se aplica" \
+    || ko "drop-in del operador perdido (seguiría en /etc, que no es volumen)"
 # ── T4. Funciones: WAF y Webmin ─────────────────────────────────────────────
 hdr "T4 · funciones (WAF CrowdSec + login Webmin)"
 # El firewall bouncer corta loopback y cuelga cscli (L3 medido): se aparta un momento.
@@ -363,6 +377,155 @@ dx env STORAGE_BUDGET_MB=8192 /usr/local/bin/storage-guard.sh >/dev/null 2>&1; r
 [ "$rc" -eq 0 ] && ok "bajo presupuesto => sale 0" || ko "con presupuesto holgado devolvió $rc"
 dx grep -q 'total=' /var/lib/minivps/storage-guard.log 2>/dev/null \
     && ok "guardia de datos deja registro de auditoría" || ko "sin registro en storage-guard.log"
+
+# ── T10. Autocuración ───────────────────────────────────────────────────────
+hdr "T10 · autocuración (servicio caído vuelve solo)"
+[ "$(dx systemctl show -p Restart --value nginx 2>/dev/null)" = "always" ] \
+    && ok "nginx: Restart=always (drop-in aplicado)" || ko "nginx sigue con Restart=no"
+[ "$(dx systemctl show -p Restart --value webmin 2>/dev/null)" = "always" ] \
+    && ok "webmin: Restart=always" || ko "webmin sigue con Restart=no"
+[ "$(dx systemctl is-enabled minivps-health-guard.timer 2>/dev/null)" = "enabled" ] \
+    && ok "health-guard.timer habilitado" || ko "health-guard.timer no habilitado"
+
+# Muerte del proceso: systemd debe levantarlo (Restart=always), sin intervención.
+# `systemctl kill` mata todo el cgroup de la unidad; con `pkill -f` el patrón
+# coincide con la propia línea de pkill y no se mata nada.
+dx systemctl kill -s SIGKILL nginx >/dev/null 2>&1
+recovered=""
+for i in $(seq 1 12); do
+    [ "$(dx systemctl is-active nginx 2>/dev/null)" = active ] && { recovered=1; break; }
+    sleep 2
+done
+[ -n "$recovered" ] && ok "nginx vuelve solo tras matar el master (sin tocar nada)" \
+    || ko "nginx NO vuelve tras morir el proceso"
+code=$(curl -fsS -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$P_HTTP/nginx-health" 2>/dev/null)
+[ "$code" = "200" ] && ok "sirve 200 tras la recuperación" || ko "health tras recuperar = ${code:-000}"
+
+# Parada explícita: systemd NO reinicia (es una orden del operador). La guardia sí.
+dx systemctl stop nginx >/dev/null 2>&1
+[ "$(dx systemctl is-active nginx 2>/dev/null)" != active ] && ok "parada explícita respetada" \
+    || ko "sigue activo tras systemctl stop"
+dx /usr/local/bin/health-guard.sh >/dev/null 2>&1
+sleep 3
+[ "$(dx systemctl is-active nginx 2>/dev/null)" = active ] \
+    && ok "health-guard levanta un servicio parado" || ko "health-guard no recupera nginx"
+dx grep -q 'recover=ok' /var/lib/minivps/health-guard.log 2>/dev/null \
+    && ok "health-guard deja constancia de la recuperación" || ko "sin registro en health-guard.log"
+
+# ── T11. Autodiagnóstico ────────────────────────────────────────────────────
+hdr "T11 · autodiagnóstico (certs, reloj, disco, journal)"
+dx systemctl is-enabled minivps-selftest.timer >/dev/null 2>&1 \
+    && ok "selftest.timer habilitado" || ko "selftest.timer no habilitado"
+dx systemctl is-enabled minivps-cert-renew.timer >/dev/null 2>&1 \
+    && ok "cert-renew.timer habilitado" || ko "cert-renew.timer no habilitado"
+dx /usr/local/bin/selftest.sh >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ] && ok "selftest sale 0 con el sistema sano" || ko "selftest sale $rc en un sistema sano"
+# Certificado que caduca mañana: el autodiagnóstico DEBE detectarlo.
+dx sh -c 'openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=caduca.local" \
+    -keyout /etc/nginx/tls/caduca.key -out /etc/nginx/tls/caduca.crt >/dev/null 2>&1'
+out=$(dx /usr/local/bin/selftest.sh 2>&1); rc=$?
+[ "$rc" -eq 1 ] && ok "detecta un certificado a 1 día (sale 1)" || ko "no detecta el certificado a punto de caducar (rc=$rc)"
+printf '%s\n' "$out" | grep -q 'caduca\.crt' && ok "señala el certificado concreto" || ko "no nombra el certificado"
+dx rm -f /etc/nginx/tls/caduca.crt /etc/nginx/tls/caduca.key
+dx /usr/local/bin/selftest.sh >/dev/null 2>&1 && ok "vuelve a 0 al retirar el certificado" || ko "sigue fallando tras retirarlo"
+dx grep -q 'result=ok' /var/lib/minivps/selftest.log 2>/dev/null \
+    && ok "deja historial en /var/lib/minivps/selftest.log" || ko "sin historial de autodiagnóstico"
+
+# ── T12. Certificados (cert.sh + certbot) ───────────────────────────────────
+hdr "T12 · certificados: cert.sh y renovación"
+dx sh -c 'command -v certbot >/dev/null' && ok "certbot instalado (imagen congelada)" || ko "certbot AUSENTE"
+dx sh -c 'command -v cert.sh >/dev/null' && ok "cert.sh existe (antes solo se anunciaba)" || ko "cert.sh AUSENTE"
+dx cert.sh list >/dev/null 2>&1 && ok "cert.sh list funciona sin red" || ko "cert.sh list falla"
+# Sin ACME_EMAIL debe negarse con un mensaje claro, no intentar y fallar raro.
+out=$(dx env -u ACME_EMAIL /usr/local/bin/cert.sh issue ejemplo.local 2>&1); rc=$?
+[ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'ACME_EMAIL' \
+    && ok "sin ACME_EMAIL falla con mensaje claro (no a medias)" \
+    || ko "sin ACME_EMAIL: rc=$rc, salida inesperada"
+dx test -f /etc/letsencrypt/.acc-mark && ok "/etc/letsencrypt es persistente" || ko "/etc/letsencrypt no persiste"
+
+# ── T13. Cron gestionado (ADR-0012) ─────────────────────────────────────────
+hdr "T13 · cron gestionado (persistente, sin duplicados y sin solapes)"
+dx systemctl is-enabled cron >/dev/null 2>&1 && ok "cron habilitado en el arranque" || ko "cron no habilitado"
+dx systemctl is-active cron >/dev/null 2>&1  && ok "cron activo" || ko "cron no activo"
+dx sh -c 'systemctl show -p Restart cron | grep -q Restart=always' \
+    && ok "cron con Restart=always (no muere en silencio)" || ko "cron sin Restart=always"
+# Esta suite ya recreó el contenedor en T3: si el spool está, se reaplicó solo.
+dx test -s /var/spool/cron/crontabs/root \
+    && ok "crontab presente en el spool tras la recreación de T3" || ko "el crontab no sobrevivió a recrear"
+# El spool es la fuente con @TZ@ ya sustituido: se compara ignorando esa línea.
+dx bash -c 'diff <(grep -v "^CRON_TZ=" /etc/minivps/cron/minivps.crontab) <(grep -v "^CRON_TZ=" /var/spool/cron/crontabs/root)' >/dev/null 2>&1 \
+    && ok "spool idéntico a la fuente del volumen (salvo CRON_TZ resuelto)" || ko "spool distinto del volumen"
+dx /usr/local/bin/cron-lint.sh /etc/minivps/cron/minivps.crontab >/dev/null 2>&1 \
+    && ok "el lint acepta el crontab instalado" || ko "el lint rechaza su propio crontab"
+dx grep -q '@reboot /usr/local/bin/cron-catchup.sh' /var/spool/cron/crontabs/root \
+    && ok "@reboot catch-up instalado" || ko "falta el @reboot catch-up"
+# La herramienta real (no solo el fichero) debe listarlos.
+dx crontab -l 2>/dev/null | grep -q '/usr/local/bin/cron-run' \
+    && ok "crontab -l lista los trabajos" || ko "crontab -l no ve los trabajos"
+
+# El crontab heredado (bloque repetido + --force-renewal) DEBE ser rechazado.
+dx sh -c 'cat > /tmp/malo.crontab <<EOF
+SHELL=/bin/bash
+MAILTO=""
+CRON_TZ=UTC
+17 4 * * * /usr/local/bin/cron-run cert-renew --timeout 600 -- /usr/local/bin/cert.sh renew
+17 4 * * * /usr/local/bin/cron-run cert-renew --timeout 600 -- /usr/local/bin/cert.sh renew
+0 4 */30 * * /usr/local/bin/cron-run cert3 --force-renewal --timeout 60 -- /usr/local/bin/cert.sh renew
+EOF'
+out=$(dx /usr/local/bin/cron-lint.sh /tmp/malo.crontab 2>&1); rc=$?
+[ "$rc" -eq 1 ] && ok "el lint rechaza duplicado + --force-renewal (rc=1)" || ko "el lint aceptó el crontab heredado (rc=$rc)"
+printf '%s' "$out" | grep -qi 'duplicado'      && ok "explica el duplicado" || ko "no nombra el duplicado"
+printf '%s' "$out" | grep -qi 'force-renewal'  && ok "explica el --force-renewal" || ko "no nombra el --force-renewal"
+printf '%s' "$out" | grep -q "en el campo"     && ok "avisa del */30 en día del mes" || ko "no avisa del */30"
+
+# Un crontab inválido NO puede pisar el bueno.
+h_before=$(dx sha256sum /var/spool/cron/crontabs/root | cut -d' ' -f1)
+dx sh -c 'cp /tmp/malo.crontab /etc/minivps/cron/minivps.crontab'
+dx /usr/local/bin/cron-sync.sh >/dev/null 2>&1
+h_after=$(dx sha256sum /var/spool/cron/crontabs/root | cut -d' ' -f1)
+[ "$h_before" = "$h_after" ] && ok "crontab inválido rechazado: el anterior se conserva" || ko "un crontab inválido pisó el bueno"
+dx grep -q 'cron-sync' /var/lib/minivps/failures.log 2>/dev/null \
+    && ok "el rechazo queda en failures.log (no en silencio)" || ko "el rechazo no deja rastro"
+dx sh -c 'cp /usr/local/share/minivps/minivps.crontab /etc/minivps/cron/minivps.crontab && cron-sync.sh >/dev/null 2>&1'
+dx bash -c 'diff <(grep -v "^CRON_TZ=" /etc/minivps/cron/minivps.crontab) <(grep -v "^CRON_TZ=" /var/spool/cron/crontabs/root)' >/dev/null 2>&1 \
+    && ok "crontab bueno restaurado y reinstalado" || ko "no se pudo restaurar el crontab"
+
+# flock: dos ejecuciones del MISMO nombre no se solapan; la segunda se omite (exit 0).
+dx sh -c 'rm -f /var/log/minivps/cron.log'
+dx sh -c 'setsid cron-run solape --timeout 30 -- /bin/sleep 5 >/dev/null 2>&1 < /dev/null & echo lanzado' >/dev/null
+sleep 2
+rc2=$(dx sh -c 'cron-run solape --timeout 30 -- /bin/sleep 5 >/dev/null 2>&1; echo $?')
+[ "$rc2" = "0" ] && ok "la segunda copia sale 0 (omitir no es fallar)" || ko "la segunda copia salió $rc2"
+dx grep -q 'OMITIDO solape' /var/log/minivps/cron.log 2>/dev/null \
+    && ok "el solape se registra como OMITIDO" || ko "el solape no queda registrado"
+sleep 5
+
+# Un trabajo que falla agota reintentos, alerta y sale 1.
+rcf=$(dx sh -c 'cron-run fallo --retries 0 --timeout 10 -- /bin/false >/dev/null 2>&1; echo $?')
+[ "$rcf" = "1" ] && ok "un trabajo fallido sale 1 (no en silencio)" || ko "un trabajo fallido salió $rcf"
+dx grep -q 'cron:fallo' /var/lib/minivps/failures.log 2>/dev/null \
+    && ok "el fallo llega a failures.log" || ko "el fallo no llegó a failures.log"
+dx grep -q 'FALLIDO fallo' /var/log/minivps/cron.log 2>/dev/null \
+    && ok "el fallo queda en cron.log" || ko "el fallo no queda en cron.log"
+
+# Catch-up: lo vencido durante una parada se recupera en @reboot.
+dx sh -c 'mkdir -p /var/lib/minivps/cron/state && date -d "3 days ago" +%s > /var/lib/minivps/cron/state/cert-renew.last'
+out=$(dx /usr/local/bin/cron-catchup.sh 2>&1)
+printf '%s' "$out" | grep -q 'cert-renew vencido' \
+    && ok "catch-up detecta la renovación vencida" || ko "catch-up no detectó la renovación vencida"
+dx sh -c 'date +%s > /var/lib/minivps/cron/state/cert-renew.last'
+out=$(dx /usr/local/bin/cron-catchup.sh 2>&1)
+printf '%s' "$out" | grep -q 'cert-renew al día' \
+    && ok "catch-up no repite lo que está al día" || ko "catch-up repite trabajos al día"
+
+# cron debe volver solo si muere.
+dx systemctl kill -s SIGKILL cron >/dev/null 2>&1
+back=0
+for _i in $(seq 1 20); do
+    if dx systemctl is-active cron >/dev/null 2>&1; then back=1; break; fi
+    sleep 1
+done
+[ "$back" -eq 1 ] && ok "cron vuelve solo tras SIGKILL (Restart=always)" || ko "cron NO vuelve tras SIGKILL"
 
 # ── Resumen ─────────────────────────────────────────────────────────────────
 {

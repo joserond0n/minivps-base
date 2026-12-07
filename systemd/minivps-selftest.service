@@ -1,0 +1,11 @@
+[Unit]
+Description=Mini-VPS — autodiagnóstico (certs, reloj, disco, journal)
+OnFailure=minivps-alert@%n.service
+
+[Service]
+Type=oneshot
+Environment=CERT_WARN_DAYS=14
+ExecStart=/usr/local/bin/selftest.sh
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=20%

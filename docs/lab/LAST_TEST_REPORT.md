@@ -1,3 +1,186 @@
+# Informe de pruebas — ciclo 1.8.0 (cron gestionado)
+
+**Fecha:** 2026-12-07T19:37:12Z · **Imagen:** `minivps-base:cron2` · **Host:** EliAgentLabServer
+**Comando reproducible:**
+
+```
+bash scripts/acceptance-lab.sh --image minivps-base:cron2 --project cronacc4 \
+     --ports 59094 59464 59524 51114
+```
+
+Ciclo que responde a «quiero crontab dentro del contenedor, que no muera al reiniciar y que los
+trabajos no fallen». Resultado: se instala cron, pero **no crudo** (ADR-0012). Cron y systemd
+conviven con **un dueño por trabajo** y exclusión mutua demostrada donde ambos tocan certificados.
+
+## Lo que el crontab heredado traía y por qué no se instala
+
+| # | Defecto medido | Consecuencia |
+|---|---|---|
+| C1 | el mismo bloque repetido **3 veces** (marcas 09:27 y 09:44) | cada trabajo corría 3× en el mismo minuto |
+| C2 | `@reboot vncserver -localhost no :1@reboot vncserver -localhost no :1` | dos `@reboot` concatenados: comando inválido, no arranca nada |
+| C3 | `certbot renew --force-renewal` cada 30 días | Let's Encrypt: 5 certificados duplicados/semana × 3 copias = bloqueo |
+| C4 | `acme.sh --cron --force --ecc` en paralelo a certbot | dos clientes ACME sobre el mismo reto del puerto 80 |
+| C5 | `0 4 */30 * *` | `*/30` en día-del-mes = días **1 y 31**, no «cada 30 días» |
+| C6 | `~/.acme.sh/acme.sh` | el shell de cron no expande `~`; y acme.sh no está en la imagen |
+| C7 | VNC con `-localhost no` y sin contraseña | escritorio remoto abierto en el borde del WAF |
+
+El lint los rechaza **todos** (verificado en T13, no en prosa).
+
+## Cómo queda
+
+| Pieza | Qué resuelve | Medido en |
+|---|---|---|
+| `cron.service` + `Restart=always` | crond muerto vuelve en 3 s en vez de dejar de programar en silencio | T13 (`SIGKILL` → activo) |
+| crontab en volumen + `cron-sync` en cada arranque | el spool no es volumen: sin esto desaparecía al recrear | T3 + T13 (spool == fuente) |
+| `cron-lint` | rechaza duplicados, `--force-renewal`, `~`, rutas relativas y trabajos sin envoltorio; **no instala** lo que falla | T13 (hash del spool intacto) |
+| `cron-run` | `flock` (sin solapes), `timeout`, reintentos, log y alerta | T13 (segunda copia OMITIDA; fallo → `failures.log`) |
+| `@reboot cron-catchup` | recupera lo vencido con el contenedor parado (el `Persistent=true` que cron no tiene) | T13 (vencido → ejecuta; al día → no) |
+| `flock` dentro de `cert.sh renew` | timer, cron y ejecución manual se excluyen: coincidir no gasta cuota | T12 + T13 |
+
+## Prueba fuera de la suite: crond dispara solo
+
+La suite ejecuta los trabajos a mano; eso no demuestra que `crond` los dispare. Prueba aparte, en
+un contenedor vivo (`mvcronsmoke`, `minivps-base:cron1`), con un trabajo `* * * * *`:
+
+```
+2026-12-07T19:34:01Z INICIO smoke (intento 1): /bin/date
+2026-12-07T19:34:01Z OK smoke (0s, intento 1)
+```
+
+```
+Dec 07 19:34:01 <host> cron[278]: (root) RELOAD (crontabs/root)
+Dec 07 19:34:01 <host> CRON[1195]: (root) CMD (/usr/local/bin/cron-run smoke --timeout 30 -- /bin/date)
+```
+
+`crond` releyó el spool sin reiniciarse y ejecutó el trabajo en el segundo 01 del minuto.
+Fichero de estado: `ok` en `/var/lib/minivps/cron/state/smoke.result`.
+
+## Salida literal del bloque nuevo (23 comprobaciones)
+
+```
+== T13 · cron gestionado (persistente, sin duplicados y sin solapes) ==
+  PASS  cron habilitado en el arranque
+  PASS  cron activo
+  PASS  cron con Restart=always (no muere en silencio)
+  PASS  crontab presente en el spool tras la recreación de T3
+  PASS  spool idéntico a la fuente del volumen (salvo CRON_TZ resuelto)
+  PASS  el lint acepta el crontab instalado
+  PASS  @reboot catch-up instalado
+  PASS  crontab -l lista los trabajos
+  PASS  el lint rechaza duplicado + --force-renewal (rc=1)
+  PASS  explica el duplicado
+  PASS  explica el --force-renewal
+  PASS  avisa del */30 en día del mes
+  PASS  crontab inválido rechazado: el anterior se conserva
+  PASS  el rechazo queda en failures.log (no en silencio)
+  PASS  crontab bueno restaurado y reinstalado
+  PASS  la segunda copia sale 0 (omitir no es fallar)
+  PASS  el solape se registra como OMITIDO
+  PASS  un trabajo fallido sale 1 (no en silencio)
+  PASS  el fallo llega a failures.log
+  PASS  el fallo queda en cron.log
+  PASS  catch-up detecta la renovación vencida
+  PASS  catch-up no repite lo que está al día
+  PASS  cron vuelve solo tras SIGKILL (Restart=always)
+
+== RESUMEN ==
+PASS=136 FAIL=0 SKIP=0
+imagen=minivps-base:cron2 puertos=59094/59464/59524/51114
+fecha=2026-12-07T19:37:12Z host=EliAgentLabServer
+RESULTADO: ACEPTADO
+```
+
+## Historial de este informe
+
+- ciclo 1.8.0 (este): 136 PASS · cron gestionado.
+- ciclo 1.7.0: 109 PASS · estabilidad y automatización sin cron (ADR-0011, punto 1 reemplazado
+  por ADR-0012).
+
+---
+
+# Informe de pruebas — ciclo 1.7.0 (histórico) (estabilidad y automatización)
+
+**Fecha:** 2026-12-07 · **Imagen:** `minivps-base:acc7` · **Host:** EliAgentLabServer
+**Comando reproducible:**
+
+```bash
+bash scripts/acceptance-lab.sh --image minivps-base:acc7 --project mvacc2 \
+     --ports 59081 59444 59511 51101 --keep
+```
+
+Ciclo que cierra la pregunta «¿y si un servicio se cae a las 3 de la mañana?». **No se instaló
+cron**: un solo planificador (systemd timers). ADR-0011.
+
+## Hallazgos de este ciclo (medidos)
+
+| # | Fallo | Evidencia |
+|---|---|---|
+| E1 | **nginx con `Restart=no`** y `Type=forking`: si muere, se queda muerto. El `restart: unless-stopped` de Docker no actúa porque el PID 1 sigue vivo | `systemctl show -p Restart nginx` → `no` |
+| E2 | **Webmin igual**: `Restart=no` | `systemctl show -p Restart webmin` |
+| E3 | **`cert.sh` no existía** y no había cliente ACME, aunque README y `vps-add-service` lo anuncian: los autofirmados caducaban a 365 días sin aviso | `command -v cert.sh` → nada; `command -v certbot` → nada |
+| E4 | Los drop-ins de `/etc/systemd/system` viven fuera de volumen: un `systemctl edit` se pierde al recrear | `/etc` no está en los montajes |
+| E5 | Timers inútiles activos: `fstrim`, `e2scrub_all`, `motd-news`, `apt-daily*` | `list-unit-files --state=enabled` |
+| E6 | Sin historial de fallos: el journal rota y a las 3:00 nadie lo mira | ausencia de `OnFailure=` |
+
+## Salida literal de los bloques nuevos
+
+```
+== T10 · autocuración (servicio caído vuelve solo) ==
+  PASS  nginx: Restart=always (drop-in aplicado)
+  PASS  webmin: Restart=always
+  PASS  health-guard.timer habilitado
+  PASS  nginx vuelve solo tras matar el master (sin tocar nada)
+  PASS  sirve 200 tras la recuperación
+  PASS  parada explícita respetada
+  PASS  health-guard levanta un servicio parado
+  PASS  health-guard deja constancia de la recuperación
+
+== T11 · autodiagnóstico (certs, reloj, disco, journal) ==
+  PASS  selftest.timer habilitado
+  PASS  cert-renew.timer habilitado
+  PASS  selftest sale 0 con el sistema sano
+  PASS  detecta un certificado a 1 día (sale 1)
+  PASS  señala el certificado concreto
+  PASS  vuelve a 0 al retirar el certificado
+  PASS  deja historial en /var/lib/minivps/selftest.log
+
+== T12 · certificados: cert.sh y renovación ==
+  PASS  certbot instalado (imagen congelada)
+  PASS  cert.sh existe (antes solo se anunciaba)
+  PASS  cert.sh list funciona sin red
+  PASS  sin ACME_EMAIL falla con mensaje claro (no a medias)
+  PASS  /etc/letsencrypt es persistente
+
+== RESUMEN ==
+PASS=109 FAIL=0 SKIP=0
+imagen=minivps-base:acc7 puertos=59081/59444/59511/51101
+fecha=2026-12-07T17:48:32Z host=EliAgentLabServer
+RESULTADO: ACEPTADO
+```
+
+`bash scripts/preflight_publish.sh` → **exit 0**.
+
+## Cómo falló el test antes de dar verde (y qué se corrigió)
+
+- El primer intento buscaba el texto `caduca.local` cuando el fichero se llama `caduca.crt`:
+  falso negativo del test, no del producto.
+- `selftest` contaba como fallo el ruido normal de arranque de un contenedor (multipathd,
+  SMBus del hipervisor, disquete inexistente, desmontaje de volúmenes al parar). Ahora hay una
+  lista explícita de ruido y el código de salida es 1 (no el número de hallazgos).
+- El drop-in de prueba se llamaba `minivps-selftest.conf` y se instalaba en `minivps-selftest.d`
+  (sin `.service`): ahora se asume `.service` cuando el nombre no trae tipo.
+
+## Lo que este ciclo no prueba
+
+- **Emisión real de Let's Encrypt**: exige dominio apuntando y 80 alcanzable desde Internet
+  (la VM está tras NAT, solo 9808 reenviado). Se validó `cert.sh list`, el fallo claro sin
+  `ACME_EMAIL` y la persistencia de `/etc/letsencrypt`; el flujo `issue --staging` necesita red
+  pública.
+- Renovación a los 60 días reales (no se puede acelerar sin tocar el reloj).
+- Cuota dura por usuario (loop ext4): sigue siendo presupuesto + alerta.
+
+---
+
 # Informe de pruebas — ciclo 1.6.0 (logs + raíces persistentes)
 
 **Fecha:** 2026-12-07 · **Imagen:** `minivps-base:acc5` · **Host:** EliAgentLabServer

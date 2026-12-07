@@ -1,0 +1,11 @@
+[Unit]
+Description=Mini-VPS — comprobación de servicios cada 2 minutos
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=2min
+AccuracySec=15s
+Unit=minivps-health-guard.service
+
+[Install]
+WantedBy=timers.target

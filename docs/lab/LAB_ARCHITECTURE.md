@@ -20,6 +20,19 @@
 
 Todos: `--privileged --cgroupns=host -v /sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock`.
 
+## Dos planificadores, un dueño por trabajo (ADR-0012)
+
+| Planificador | Dueño de qué | Qué aporta |
+|---|---|---|
+| systemd timers | guardias, backup, autodiagnóstico, `cert-renew` | `Persistent=true` (recupera lo vencido), `OnFailure`, journal |
+| cron (`cron-run`) | certificados, trabajos del operador, `@reboot` catch-up | sintaxis `crontab` que el operador ya conoce, editable en caliente |
+
+Sin solape: `cert.sh renew` toma `flock` sobre `/run/minivps-cert-renew.lock`, así que
+timer, cron y ejecución manual se excluyen entre sí; el segundo en llegar se omite y lo
+registra. El crontab vive en el volumen `/etc/minivps/cron/minivps.crontab` y
+`minivps-cron-sync.service` lo reinstala en `/var/spool/cron/crontabs/root` en cada
+arranque (`/var/spool/cron` no es volumen).
+
 ## Por qué `privileged`
 
 systemd como PID 1 necesita `privileged: true` + `cgroup: host` + `/sys/fs/cgroup` de
@@ -66,6 +79,10 @@ Cubre lo que el build no demuestra y que ya falló una vez:
 | T7 | logs | rotación real, `rotate 90`, `MaxRetentionSec=90d`, guardia purga y no deja crecer |
 | T8 | usuarios futuros | usuario no root escribe en `/home` y `/srv`, se recrea el contenedor, datos y uid intactos, auditoría detecta escrituras fuera |
 | T9 | presupuesto de datos | con 1 MB de presupuesto sale 1; con 8 GB sale 0; queda registro |
+| T10 | autocuración | `Restart=always` efectivo, nginx vuelve solo tras SIGKILL, health-guard levanta un servicio parado |
+| T11 | autodiagnóstico | `selftest` en 0; con un certificado de 1 día sale 1 y lo nombra |
+| T12 | certificados | `certbot`/`cert.sh` presentes, `list` sin red, fallo claro sin `ACME_EMAIL`, `/etc/letsencrypt` persiste |
+| T13 | cron gestionado | `cron` activo con `Restart=always`, spool reaplicado tras recrear, lint rechaza duplicado y `--force-renewal`, `flock` omite el solape, fallo alerta, catch-up recupera lo vencido, vuelve tras `SIGKILL` |
 
 Trampa medida: **no valides el WAF contra `/nginx-health`**. Ese `location` usa `return
 200` (fase *rewrite*) y esquiva el bouncer por diseño: con el ban activo sigue dando 200.

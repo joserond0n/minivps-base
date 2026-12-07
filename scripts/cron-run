@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# cron-run — ejecuta UN trabajo de cron con las garantías que cron no da.
+#
+#   cron-run <nombre> [--timeout SEG] [--retries N] [--retry-delay SEG] -- <comando…>
+#
+# Por qué existe: una línea de crontab cruda falla en silencio. Si el comando
+# tarda más que el intervalo, se solapan dos copias; si falla, nadie se entera;
+# si el contenedor estaba parado, no se ejecuta nunca. Este envoltorio convierte
+# cada trabajo en algo que se puede auditar.
+#
+# Garantías:
+#   * exclusión mutua por nombre (flock): dos copias del mismo trabajo no corren
+#     a la vez. La segunda se OMITE y sale 0 — omitir no es fallar.
+#   * techo de tiempo (timeout --kill-after): un trabajo colgado no retiene el
+#     lock para siempre.
+#   * reintentos con espera creciente y techo duro de intentos.
+#   * rastro: /var/log/minivps/cron.log (volumen, rota por logrotate) + journal
+#     con `logger -t minivps-cron`, así sale en journalctl junto al resto.
+#   * aviso: al agotar los intentos, minivps-alert.sh deja la línea en
+#     /var/lib/minivps/failures.log y en el journal con prioridad err.
+#   * estado: /var/lib/minivps/cron/state/<nombre>.{last,result,attempts}; es lo
+#     que lee cron-catchup.sh para recuperar lo vencido tras un reinicio.
+#
+# Salida: 0 éxito u omitido por solape · 1 fallo tras agotar reintentos · 2 uso
+set -uo pipefail
+
+STATE=/var/lib/minivps/cron/state
+LOCKS=/var/lib/minivps/cron/locks
+LOG=/var/log/minivps/cron.log
+ALERT=/usr/local/bin/minivps-alert.sh
+
+usage() { sed -n '2,26p' "$0"; exit 2; }
+
+[ $# -ge 1 ] || usage
+name=$1; shift
+case "$name" in
+    ''|*[!A-Za-z0-9._-]*) printf 'cron-run: nombre inválido: %s\n' "$name" >&2; exit 2 ;;
+esac
+
+timeout_s=1800
+retries=2
+retry_delay=60
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --timeout)     timeout_s=${2:?};   shift 2 ;;
+        --retries)     retries=${2:?};     shift 2 ;;
+        --retry-delay) retry_delay=${2:?}; shift 2 ;;
+        --) shift; break ;;
+        *) printf 'cron-run: opción desconocida: %s\n' "$1" >&2; exit 2 ;;
+    esac
+done
+[ $# -gt 0 ] || { printf 'cron-run: falta el comando tras --\n' >&2; exit 2; }
+case "$timeout_s" in ''|*[!0-9]*) printf 'cron-run: --timeout debe ser entero\n' >&2; exit 2 ;; esac
+case "$retries"   in ''|*[!0-9]*) printf 'cron-run: --retries debe ser entero\n' >&2; exit 2 ;; esac
+
+mkdir -p "$STATE" "$LOCKS" "$(dirname "$LOG")"
+
+# El fd 9 se hereda a propósito: mientras el trabajo (o su timeout) viva, el
+# lock sigue tomado. Si cron-run muere, el lock muere con él.
+exec 9>"$LOCKS/$name.lock"
+if ! flock -n 9; then
+    printf '%s OMITIDO %s (ya hay una ejecución en curso)\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" >>"$LOG"
+    logger -t minivps-cron -p info "OMITIDO $name: ejecución previa en curso"
+    exit 0
+fi
+
+attempt=1
+while :; do
+    start=$(date +%s)
+    printf '%s INICIO %s (intento %d): %s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$attempt" "$*" >>"$LOG"
+    timeout --signal=TERM --kill-after=30 "$timeout_s" "$@" >>"$LOG" 2>&1
+    rc=$?
+    dur=$(( $(date +%s) - start ))
+    if [ "$rc" -eq 0 ]; then
+        printf '%s OK %s (%ss, intento %d)\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$dur" "$attempt" >>"$LOG"
+        logger -t minivps-cron -p info "OK $name (${dur}s, intento $attempt)"
+        date +%s > "$STATE/$name.last"
+        printf 'ok\n' > "$STATE/$name.result"
+        printf '%d\n' "$attempt" > "$STATE/$name.attempts"
+        exit 0
+    fi
+    printf '%s FALLO %s rc=%d (%ss, intento %d)\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$rc" "$dur" "$attempt" >>"$LOG"
+    logger -t minivps-cron -p warning "FALLO $name rc=$rc (${dur}s, intento $attempt)"
+    [ "$attempt" -gt "$retries" ] && break
+    sleep "$retry_delay"
+    attempt=$((attempt + 1))
+    retry_delay=$((retry_delay * 2))
+done
+
+printf '%s FALLIDO %s rc=%d tras %d intento(s)\n' \
+    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$name" "$rc" "$attempt" >>"$LOG"
+logger -t minivps-cron -p err "FALLIDO $name rc=$rc tras $attempt intento(s)"
+date +%s > "$STATE/$name.last"
+printf 'fail rc=%d\n' "$rc" > "$STATE/$name.result"
+printf '%d\n' "$attempt" > "$STATE/$name.attempts"
+[ -x "$ALERT" ] && "$ALERT" "cron:$name" "rc=$rc tras $attempt intento(s)" || true
+exit 1

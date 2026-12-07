@@ -1,0 +1,6 @@
+[Unit]
+Description=Mini-VPS — registro de fallo de %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/minivps-alert.sh %i

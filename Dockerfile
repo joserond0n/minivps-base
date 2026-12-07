@@ -40,6 +40,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         openssl nftables procps iproute2 tar gzip logrotate \
         python3 openssh-server ufw \
         postgresql-client default-mysql-client zstd \
+        certbot cron util-linux \
         build-essential lua5.1-dev liblua5.1-0-dev python3-yaml \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /usr/share/doc/* /usr/share/man/* \
     && rm -f /etc/nginx/sites-enabled/default /etc/logrotate.d/nginx
@@ -107,7 +108,19 @@ COPY scripts/first-boot.sh   /usr/local/bin/first-boot.sh
 COPY scripts/ufw-setup.sh    /usr/local/bin/ufw-setup.sh
 COPY scripts/log-guard.sh    /usr/local/bin/log-guard.sh
 COPY scripts/storage-guard.sh /usr/local/bin/storage-guard.sh
+COPY scripts/health-guard.sh /usr/local/bin/health-guard.sh
+COPY scripts/selftest.sh     /usr/local/bin/selftest.sh
+COPY scripts/cert.sh         /usr/local/bin/cert.sh
+COPY scripts/cron-run        /usr/local/bin/cron-run
+COPY scripts/cron-lint.sh    /usr/local/bin/cron-lint.sh
+COPY scripts/cron-sync.sh    /usr/local/bin/cron-sync.sh
+COPY scripts/cron-catchup.sh /usr/local/bin/cron-catchup.sh
+COPY scripts/vnc-start.sh    /usr/local/bin/vnc-start.sh
+COPY templates/minivps.crontab /usr/local/share/minivps/minivps.crontab
+COPY templates/catchup.conf  /usr/local/share/minivps/catchup.conf
+COPY scripts/alert.sh        /usr/local/bin/minivps-alert.sh
 COPY templates/logrotate-minivps.conf   /etc/logrotate.d/minivps
+COPY docs/operations/CRON.md            /usr/local/share/doc/minivps/CRON.md
 COPY templates/journald-minivps.conf    /etc/systemd/journald.conf.d/90-minivps.conf
 COPY systemd/minivps-first-boot.service /etc/systemd/system/minivps-first-boot.service
 COPY systemd/minivps-ufw.service        /etc/systemd/system/minivps-ufw.service
@@ -115,6 +128,20 @@ COPY systemd/minivps-log-guard.service  /etc/systemd/system/minivps-log-guard.se
 COPY systemd/minivps-log-guard.timer    /etc/systemd/system/minivps-log-guard.timer
 COPY systemd/minivps-storage-guard.service /etc/systemd/system/minivps-storage-guard.service
 COPY systemd/minivps-storage-guard.timer   /etc/systemd/system/minivps-storage-guard.timer
+COPY systemd/minivps-health-guard.service  /etc/systemd/system/minivps-health-guard.service
+COPY systemd/minivps-health-guard.timer    /etc/systemd/system/minivps-health-guard.timer
+COPY systemd/minivps-selftest.service      /etc/systemd/system/minivps-selftest.service
+COPY systemd/minivps-selftest.timer        /etc/systemd/system/minivps-selftest.timer
+COPY systemd/minivps-cert-renew.service    /etc/systemd/system/minivps-cert-renew.service
+COPY systemd/minivps-cert-renew.timer      /etc/systemd/system/minivps-cert-renew.timer
+COPY systemd/minivps-cron-sync.service     /etc/systemd/system/minivps-cron-sync.service
+COPY systemd/dropins/cron.conf             /etc/systemd/system/cron.service.d/10-minivps.conf
+COPY systemd/minivps-alert@.service        /etc/systemd/system/minivps-alert@.service
+# Drop-ins: sin ellos nginx y Webmin se quedan muertos (Restart=no de fábrica).
+COPY systemd/dropins/nginx.conf                        /etc/systemd/system/nginx.service.d/10-minivps.conf
+COPY systemd/dropins/webmin.conf                       /etc/systemd/system/webmin.service.d/10-minivps.conf
+COPY systemd/dropins/crowdsec.conf                     /etc/systemd/system/crowdsec.service.d/10-minivps.conf
+COPY systemd/dropins/crowdsec-firewall-bouncer.conf    /etc/systemd/system/crowdsec-firewall-bouncer.service.d/10-minivps.conf
 COPY systemd/minivps-db-backup.service  /etc/systemd/system/minivps-db-backup.service
 COPY systemd/minivps-db-backup.timer    /etc/systemd/system/minivps-db-backup.timer
 COPY scripts/db-backup.sh               /usr/local/bin/db-backup.sh
@@ -123,10 +150,10 @@ RUN mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/tls 
              /etc/nginx/realip.d /etc/nginx/stream.d /etc/nginx/modules /etc/nginx/conf.d \
              /var/www/html /var/log/nginx /var/lib/minivps /etc/minivps \
              /etc/minivps/logrotate.d /var/log/minivps-apps /var/log/journal \
-             /srv /opt /home \
+             /srv /opt /home /etc/letsencrypt /etc/minivps/systemd.d \
  && printf '# Usuarios persistentes — formato: usuario:uid:shell\n# Se aplican en cada arranque (first-boot). Ejemplo:\n# deploysvc:1500:/bin/bash\n' > /etc/minivps/users.conf \
  && chmod 0644 /etc/minivps/users.conf \
- && chmod 0755 /usr/local/bin/*.sh /usr/local/bin/vps-add-service /usr/local/bin/vps-del-service /usr/local/bin/vps-admin-access \
+ && chmod 0755 /usr/local/bin/*.sh /usr/local/bin/cron-run /usr/local/bin/vps-add-service /usr/local/bin/vps-del-service /usr/local/bin/vps-admin-access \
  && chmod 0644 /etc/logrotate.d/minivps /etc/systemd/journald.conf.d/90-minivps.conf \
  && mkdir -p /root/.ssh && chmod 0700 /root/.ssh \
  && ssh-keygen -A \
@@ -140,8 +167,10 @@ RUN mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/tls 
  && mv -f /usr/bin/systemctl.real /usr/bin/systemctl \
  && rm -f /usr/sbin/policy-rc.d \
  && systemctl mask unattended-upgrades.service apt-daily.service apt-daily-upgrade.service \
- && systemctl enable crowdsec crowdsec-firewall-bouncer nginx ssh webmin minivps-first-boot.service minivps-ufw.service \
- && systemctl enable minivps-db-backup.timer logrotate.timer minivps-log-guard.timer minivps-storage-guard.timer
+ && systemctl mask fstrim.timer e2scrub_all.timer motd-news.timer apt-daily.timer apt-daily-upgrade.timer \
+ && systemctl enable crowdsec crowdsec-firewall-bouncer nginx ssh webmin cron minivps-cron-sync.service minivps-first-boot.service minivps-ufw.service \
+ && systemctl enable minivps-db-backup.timer logrotate.timer minivps-log-guard.timer minivps-storage-guard.timer \
+                    minivps-health-guard.timer minivps-selftest.timer minivps-cert-renew.timer
 
 # ── 7. Congelar y adelgazar ────────────────────────────────────────────────
 # apt-mark hold: ningún «apt upgrade» toca lo instalado. Las fuentes se quedan,

@@ -1,0 +1,12 @@
+[Unit]
+Description=Mini-VPS — autodiagnóstico cada hora
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+AccuracySec=1min
+Persistent=true
+Unit=minivps-selftest.service
+
+[Install]
+WantedBy=timers.target

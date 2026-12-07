@@ -1,0 +1,39 @@
+# /etc/minivps/cron/minivps.crontab — FUENTE DE VERDAD del planificador clásico.
+#
+# Vive en el volumen `minivps-etc`. En cada arranque, cron-sync.sh la valida
+# (cron-lint.sh) y la instala en /var/spool/cron/crontabs/root, porque el spool
+# NO es volumen: sin ese paso el crontab desaparecía al recrear el contenedor.
+#
+# Reglas que verifica el lint (sin pasar el lint NO se instala, se conserva el anterior):
+#   1. Todo trabajo pasa por /usr/local/bin/cron-run — es quien pone flock,
+#      timeout, reintentos y alerta. Una línea cruda falla en silencio.
+#   2. Rutas absolutas: el shell de cron no es el del login.
+#   3. Nunca --force-renewal: Let's Encrypt permite 5 certificados duplicados por
+#      semana; forzar la renovación es la forma más rápida de quedarse sin cert.
+#   4. Nada de VNC sin ENABLE_VNC=1.
+#
+# Cadencia de certificados: certbot renew solo actúa si faltan <30 días, así que
+# dos pasadas al día no gastan cuota y cubren cualquier caída de la CA.
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+MAILTO=""
+CRON_TZ=@TZ@
+
+# ── Certificados ─────────────────────────────────────────────────────────────
+# Renovación. Redundante a propósito con minivps-cert-renew.timer, y seguro
+# porque cert.sh toma un flock propio: si el timer ya renovó, esto es un no-op.
+17 4,16 * * * /usr/local/bin/cron-run cert-renew --timeout 1800 --retries 2 --retry-delay 120 -- /usr/local/bin/cert.sh renew
+
+# Despliegue + recarga de nginx por si el --deploy-hook no llegó a ejecutarse.
+37 5 * * * /usr/local/bin/cron-run cert-deploy --timeout 300 --retries 1 -- /usr/local/bin/cert.sh deploy
+
+# ── Recuperación tras una parada ─────────────────────────────────────────────
+# cron no tiene Persistent=true: esto ejecuta lo que venció con el contenedor
+# apagado (lo decide /etc/minivps/cron/catchup.conf).
+@reboot /usr/local/bin/cron-catchup.sh
+
+# ── Escritorio remoto (opt-in) ───────────────────────────────────────────────
+# Desactivado por defecto: un VNC en el borde del WAF, sin MFA y con -localhost no,
+# es una puerta abierta. Para usarlo: ENABLE_VNC=1 en el .env, vncserver instalado
+# y una contraseña en /root/.vnc/passwd. Ver docs/threat-model.md.
+#@reboot /usr/local/bin/cron-run vnc --timeout 60 --retries 0 -- /usr/local/bin/vnc-start.sh

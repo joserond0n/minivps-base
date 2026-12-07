@@ -1,0 +1,9 @@
+[Unit]
+Description=Mini-VPS — autocuración (nginx, CrowdSec, bouncer, Webmin, sshd)
+After=nginx.service crowdsec.service webmin.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/health-guard.sh
+Nice=5
+CPUQuota=25%
