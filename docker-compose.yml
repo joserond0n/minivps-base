@@ -34,6 +34,7 @@ services:
       LOG_JOURNAL_MAX: ${LOG_JOURNAL_MAX:-2G}
       LOG_APPS_MAX_MB: ${LOG_APPS_MAX_MB:-1024}
       STORAGE_BUDGET_MB: ${STORAGE_BUDGET_MB:-8192}
+      ACME_EMAIL: ${ACME_EMAIL:-}
 
     # ── Estado persistente: raíces FHS ───────────────────────────────────────
     # Cubren a CUALQUIER usuario y proyecto dentro del contenedor, presente o
@@ -51,6 +52,7 @@ services:
       - varlib-redis:/var/lib/redis
       - crowdsec-etc:/etc/crowdsec
       - nginx-tls:/etc/nginx/tls
+      - minivps-letsencrypt:/etc/letsencrypt
       - nginx-sites:/etc/nginx/sites-available
       - nginx-sites-enabled:/etc/nginx/sites-enabled
       - nginx-realip:/etc/nginx/realip.d
@@ -79,6 +81,7 @@ volumes:
   crowdsec-data:
   crowdsec-etc:
   nginx-tls:
+  minivps-letsencrypt:
   nginx-sites:
   nginx-sites-enabled:
   nginx-realip:

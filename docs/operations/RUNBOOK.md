@@ -67,6 +67,10 @@ docker exec <ctr> cscli bouncers list
 | Un log no rota a las 24 h | `maxsize 100M` lo rota antes si hay un pico: es intencionado | `logrotate -d /etc/logrotate.d/minivps` muestra qué haría y por qué |
 | Necesito más/menos retención | `LOG_RETENTION_DAYS` en el `.env` (aplica en el siguiente arranque) | `docker compose up -d --force-recreate` y verificar con `logrotate -d` |
 | Quiero 90 días duros y no perder nada | el tope de espacio gana a los días (ADR-0009) | subir `LOG_JOURNAL_MAX`/`LOG_APPS_MAX_MB` o externalizar los logs a un colector |
+| nginx/Webmin caídos pero el contenedor «arriba» | proceso muerto y `Restart=no` de fábrica | `systemctl status nginx`; `health-guard.sh` lo levanta; `tail /var/lib/minivps/health-guard.log` |
+| El certificado caduca y nadie avisó | autofirmado (no se renueva solo) o `ACME_EMAIL` sin definir | `cert.sh list`; `selftest.sh` (avisa a 14 días); `cert.sh issue <dominio>` |
+| Quiero renovación automática real | hace falta dominio apuntando + 80 público | `ACME_EMAIL` en `.env`, `cert.sh issue --staging` para probar, `systemctl list-timers minivps-cert-renew` |
+| Un `systemctl edit` desapareció al recrear | `/etc/systemd` no es volumen | dejar el ajuste en `/etc/minivps/systemd.d/<unidad>.conf` y reiniciar |
 | Webmin no responde en 10000 | servicio parado, UFW lo bloquea o `miniserv` con otro puerto | `systemctl status webmin`; `ss -lnt \| grep 10000`; `grep -E '^(port\|ssl)=' /etc/webmin/miniserv.conf`; `ufw status \| grep 10000` |
 | Webmin responde pero no deja entrar | contraseña de `root` bloqueada (de fábrica) | `docker exec -it minivps passwd root` |
 | Cambié/actualicé reglas y el puerto nuevo sigue cerrado | marca `/var/lib/minivps/.ufw-configured` de una versión anterior | `docker exec minivps /usr/local/bin/ufw-setup.sh` (v1.3.1 reaplica y actualiza la marca) |

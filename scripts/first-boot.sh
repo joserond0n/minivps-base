@@ -96,6 +96,35 @@ ensure_users() {
 
 ensure_users
 
+# ── 0d. Drop-ins de systemd del operador (persistentes) ─────────────────────
+# /etc/systemd/system NO es volumen: un `systemctl edit` se pierde al recrear.
+# El operador deja sus ajustes en /etc/minivps/systemd.d/<unidad>.conf (volumen)
+# y aquí se instalan en /etc/systemd/system/<unidad>.d/50-minivps.conf.
+apply_systemd_dropins() {
+    local src=/etc/minivps/systemd.d f unit n=0
+    [ -d "$src" ] || return 0
+    for f in "$src"/*.conf; do
+        [ -e "$f" ] || continue
+        unit=$(basename "$f" .conf)
+        # El fichero puede llamarse «minivps-selftest.conf» (cómodo) o llevar el
+        # sufijo completo «nginx.service.conf». Si no trae tipo, se asume .service.
+        case "$unit" in
+            *.*) ;;
+            *) unit="$unit.service" ;;
+        esac
+        mkdir -p "/etc/systemd/system/$unit.d"
+        cmp -s "$f" "/etc/systemd/system/$unit.d/50-minivps.conf" && continue
+        cp -f "$f" "/etc/systemd/system/$unit.d/50-minivps.conf"
+        n=$((n + 1))
+    done
+    if [ "$n" -gt 0 ]; then
+        systemctl daemon-reload 2>/dev/null || true
+        log "systemd: $n drop-in(s) del operador aplicados"
+    fi
+}
+
+apply_systemd_dropins
+
 [ -f "$MARKER" ] && { log "ya aprovisionado"; exit 0; }
 mkdir -p /var/lib/minivps
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Mini-VPS — revisar renovación de certificados 2 veces al día
+
+[Timer]
+OnCalendar=*-*-* 00,12:17
+RandomizedDelaySec=17min
+Persistent=true
+Unit=minivps-cert-renew.service
+
+[Install]
+WantedBy=timers.target

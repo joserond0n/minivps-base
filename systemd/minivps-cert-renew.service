@@ -1,0 +1,12 @@
+[Unit]
+Description=Mini-VPS — renovación de certificados (certbot)
+OnFailure=minivps-alert@%n.service
+
+[Service]
+Type=oneshot
+# Docker pasa el entorno al PID 1; systemd NO lo propaga a las unidades. Sin esto
+# certbot se queda sin ACME_EMAIL al ejecutarse por timer.
+PassEnvironment=ACME_EMAIL
+ExecStart=/usr/local/bin/cert.sh renew
+Nice=10
+IOSchedulingClass=idle

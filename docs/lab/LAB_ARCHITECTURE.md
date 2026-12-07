@@ -66,6 +66,9 @@ Cubre lo que el build no demuestra y que ya falló una vez:
 | T7 | logs | rotación real, `rotate 90`, `MaxRetentionSec=90d`, guardia purga y no deja crecer |
 | T8 | usuarios futuros | usuario no root escribe en `/home` y `/srv`, se recrea el contenedor, datos y uid intactos, auditoría detecta escrituras fuera |
 | T9 | presupuesto de datos | con 1 MB de presupuesto sale 1; con 8 GB sale 0; queda registro |
+| T10 | autocuración | `Restart=always` efectivo, nginx vuelve solo tras SIGKILL, health-guard levanta un servicio parado |
+| T11 | autodiagnóstico | `selftest` en 0; con un certificado de 1 día sale 1 y lo nombra |
+| T12 | certificados | `certbot`/`cert.sh` presentes, `list` sin red, fallo claro sin `ACME_EMAIL`, `/etc/letsencrypt` persiste |
 
 Trampa medida: **no valides el WAF contra `/nginx-health`**. Ese `location` usa `return
 200` (fase *rewrite*) y esquiva el bouncer por diseño: con el ban activo sigue dando 200.

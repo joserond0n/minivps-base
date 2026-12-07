@@ -2,6 +2,39 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.7.0] — 2026-12-07
+
+### Corregido
+
+- **Si nginx moría, se quedaba muerto.** La unidad de Ubuntu trae `Restart=no` con
+  `Type=forking`, y el `restart: unless-stopped` de Docker no reacciona porque el PID 1
+  (systemd) sigue vivo: el contenedor quedaba «arriba» con la web caída. Drop-in con
+  `Restart=always` + `RestartSec=3` (y `StartLimitBurst=10/300s` para no atascarse).
+- **Webmin, igual**: `Restart=always` por drop-in.
+- **`cert.sh` no existía** aunque README y `vps-add-service` lo anunciaban, y no había ningún
+  cliente ACME: los autofirmados caducaban a los 365 días sin aviso. Ahora hay `cert.sh`
+  (`issue|renew|deploy|list`) sobre **certbot** por webroot y `/etc/letsencrypt` es volumen.
+- **Timers inútiles** (`fstrim`, `e2scrub_all`, `motd-news`, `apt-daily*`) enmascarados.
+
+### Añadido
+
+- **`minivps-health-guard` (2 min)**: comprueba nginx-health, LAPI, bouncer, Webmin y sshd;
+  reinicia lo caído con cooldown de 5 min y lo registra. Cubre el «activo pero mudo».
+- **`minivps-selftest` (1 h)**: caducidad de certificados (<14 días), reloj, disco/inodos y
+  errores del journal. Historial en `/var/lib/minivps/selftest.log`; sale 1 con hallazgos.
+- **`OnFailure=minivps-alert@%n`**: `/var/lib/minivps/failures.log`, historial que sobrevive
+  al reinicio (el journal rota).
+- **`minivps-cert-renew.timer`** (2×/día) con `--deploy-hook` que copia a `/etc/nginx/tls` y
+  recarga nginx.
+- **Drop-ins persistentes**: `/etc/minivps/systemd.d/<unidad>.conf` se instala al arrancar;
+  un `systemctl edit` deja de perderse al recrear.
+- **T10, T11 y T12 en la suite** + 30 checks nuevos en el preflight.
+- `Persistent=true` en `db-backup`, `selftest` y `cert-renew`.
+
+### Notas
+
+- **No se instala cron**: un solo planificador (systemd timers). Ver ADR-0011.
+
 ## [1.6.0] — 2026-12-07
 
 ### Añadido

@@ -11,11 +11,16 @@
 #   T7 logs: rotación real, retención de 90 días declarada y guardia de disco
 #   T8 usuarios futuros: datos persistentes, cuenta recreada y auditoría de rutas
 #   T9 presupuesto de datos: avisa y falla cuando se supera
+#   T10 autocuración: nginx vuelve solo tras morir, health-guard levanta lo parado
+#   T11 autodiagnóstico: detecta un certificado a punto de caducar
+#   T12 certificados: cert.sh y certbot presentes y con fallo claro sin ACME_EMAIL
 #
 # Uso:
 #   bash scripts/acceptance-lab.sh                        # imagen :latest
 #   bash scripts/acceptance-lab.sh --image minivps-base:acc1
 #   bash scripts/acceptance-lab.sh --keep                 # deja el contenedor vivo
+#   bash scripts/acceptance-lab.sh --project mvacc2 --ports 59081 59444 59511 51101
+#                                                          # corrida independiente (no borra nada)
 #   bash scripts/acceptance-lab.sh --ports 58081 58444 59811 51001
 #
 # Sale 0 solo si TODAS las pruebas pasan. Cualquier fallo => exit 1 y NO publicar.
@@ -40,6 +45,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --image) IMAGE="${2:-}"; shift 2 ;;
         --keep)  KEEP=1; shift ;;
+        # Proyecto compose propio: permite repetir la suite sin borrar nada de
+        # una corrida anterior (cada proyecto tiene sus volúmenes).
+        --project) PROJECT="${2:-}"; NAME="mv-$PROJECT"; shift 2 ;;
         --ports) P_HTTP="${2:-}"; P_HTTPS="${3:-}"; P_SSH="${4:-}"; P_WEBMIN="${5:-}"; shift 5 ;;
         --report) REPORT="${2:-}"; shift 2 ;;
         -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
@@ -174,17 +182,19 @@ MARKERS="/etc/crowdsec/.acc-mark /etc/minivps/.acc-mark /etc/webmin/.acc-mark /v
 /var/lib/crowdsec/.acc-mark /var/log/nginx/.acc-mark /var/www/html/.acc-mark
 /home/.acc-mark /srv/.acc-mark /opt/.acc-mark /var/log/.acc-mark
 /var/lib/minivps/.acc-mark /var/lib/postgresql/.acc-mark /var/lib/mysql/.acc-mark
-/var/lib/redis/.acc-mark"
+/var/lib/redis/.acc-mark /etc/letsencrypt/.acc-mark"
 for m in $MARKERS; do dx touch "$m" 2>/dev/null || ko "no se pudo marcar $m"; done
 keyhash=$(dx sha256sum /etc/crowdsec/bouncers/crowdsec-nginx-bouncer.conf 2>/dev/null | cut -d' ' -f1)
 outhash=$(dx sha256sum /root/.ssh/authorized_keys 2>/dev/null | cut -d' ' -f1)
+# Drop-in del operador: se deja ANTES de recrear para comprobar que sobrevive.
+dx sh -c 'mkdir -p /etc/minivps/systemd.d && printf "[Service]\nEnvironment=CERT_WARN_DAYS=30\n" > /etc/minivps/systemd.d/minivps-selftest.conf'
 
 log "recreando contenedor (docker compose down + up, SIN -v)"
 cs down >/dev/null 2>&1; cs up -d >/dev/null 2>&1
 wait_for healthy 420 healthy && ok "contenedor recreado y healthy" || ko "contenedor recreado no healthy"
 lost=""
 for m in $MARKERS; do dx test -e "$m" 2>/dev/null || lost="$lost $m"; done
-[ -z "$lost" ] && ok "las 21 rutas de estado sobreviven a la recreación" || ko "estado perdido:$lost"
+[ -z "$lost" ] && ok "las 22 rutas de estado sobreviven a la recreación" || ko "estado perdido:$lost"
 dx test -f /var/lib/minivps/.provisioned 2>/dev/null && ok ".provisioned sobrevive (no re-aprovisiona a ciegas)" || ko ".provisioned perdido"
 dx test -f /etc/nginx/sites-available/acc.conf 2>/dev/null && ok "sitio acc.conf sobrevive" || ko "sitio acc.conf perdido"
 dx test -f /etc/nginx/tls/acc.crt 2>/dev/null && ok "certificado TLS sobrevive" || ko "certificado TLS perdido"
@@ -197,7 +207,10 @@ case "$code" in 200|301) ok "sitio sigue respondiendo tras recrear ($code)" ;; *
 wait_for ssh_ok 60 ssh_ok && ok "SSH sigue funcionando tras recrear" || ko "SSH roto tras recrear"
 dx cscli bouncers list -o raw 2>/dev/null | grep -q nginx-bouncer \
     && ok "bouncer de nginx sigue registrado" || ko "bouncer desapareció del LAPI"
-
+# El drop-in dejado en /etc/minivps/systemd.d debe haberse instalado al arrancar.
+dx test -f /etc/systemd/system/minivps-selftest.service.d/50-minivps.conf 2>/dev/null \
+    && ok "drop-in del operador sobrevive a recrear y se aplica" \
+    || ko "drop-in del operador perdido (seguiría en /etc, que no es volumen)"
 # ── T4. Funciones: WAF y Webmin ─────────────────────────────────────────────
 hdr "T4 · funciones (WAF CrowdSec + login Webmin)"
 # El firewall bouncer corta loopback y cuelga cscli (L3 medido): se aparta un momento.
@@ -363,6 +376,71 @@ dx env STORAGE_BUDGET_MB=8192 /usr/local/bin/storage-guard.sh >/dev/null 2>&1; r
 [ "$rc" -eq 0 ] && ok "bajo presupuesto => sale 0" || ko "con presupuesto holgado devolvió $rc"
 dx grep -q 'total=' /var/lib/minivps/storage-guard.log 2>/dev/null \
     && ok "guardia de datos deja registro de auditoría" || ko "sin registro en storage-guard.log"
+
+# ── T10. Autocuración ───────────────────────────────────────────────────────
+hdr "T10 · autocuración (servicio caído vuelve solo)"
+[ "$(dx systemctl show -p Restart --value nginx 2>/dev/null)" = "always" ] \
+    && ok "nginx: Restart=always (drop-in aplicado)" || ko "nginx sigue con Restart=no"
+[ "$(dx systemctl show -p Restart --value webmin 2>/dev/null)" = "always" ] \
+    && ok "webmin: Restart=always" || ko "webmin sigue con Restart=no"
+[ "$(dx systemctl is-enabled minivps-health-guard.timer 2>/dev/null)" = "enabled" ] \
+    && ok "health-guard.timer habilitado" || ko "health-guard.timer no habilitado"
+
+# Muerte del proceso: systemd debe levantarlo (Restart=always), sin intervención.
+# `systemctl kill` mata todo el cgroup de la unidad; con `pkill -f` el patrón
+# coincide con la propia línea de pkill y no se mata nada.
+dx systemctl kill -s SIGKILL nginx >/dev/null 2>&1
+recovered=""
+for i in $(seq 1 12); do
+    [ "$(dx systemctl is-active nginx 2>/dev/null)" = active ] && { recovered=1; break; }
+    sleep 2
+done
+[ -n "$recovered" ] && ok "nginx vuelve solo tras matar el master (sin tocar nada)" \
+    || ko "nginx NO vuelve tras morir el proceso"
+code=$(curl -fsS -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$P_HTTP/nginx-health" 2>/dev/null)
+[ "$code" = "200" ] && ok "sirve 200 tras la recuperación" || ko "health tras recuperar = ${code:-000}"
+
+# Parada explícita: systemd NO reinicia (es una orden del operador). La guardia sí.
+dx systemctl stop nginx >/dev/null 2>&1
+[ "$(dx systemctl is-active nginx 2>/dev/null)" != active ] && ok "parada explícita respetada" \
+    || ko "sigue activo tras systemctl stop"
+dx /usr/local/bin/health-guard.sh >/dev/null 2>&1
+sleep 3
+[ "$(dx systemctl is-active nginx 2>/dev/null)" = active ] \
+    && ok "health-guard levanta un servicio parado" || ko "health-guard no recupera nginx"
+dx grep -q 'recover=ok' /var/lib/minivps/health-guard.log 2>/dev/null \
+    && ok "health-guard deja constancia de la recuperación" || ko "sin registro en health-guard.log"
+
+# ── T11. Autodiagnóstico ────────────────────────────────────────────────────
+hdr "T11 · autodiagnóstico (certs, reloj, disco, journal)"
+dx systemctl is-enabled minivps-selftest.timer >/dev/null 2>&1 \
+    && ok "selftest.timer habilitado" || ko "selftest.timer no habilitado"
+dx systemctl is-enabled minivps-cert-renew.timer >/dev/null 2>&1 \
+    && ok "cert-renew.timer habilitado" || ko "cert-renew.timer no habilitado"
+dx /usr/local/bin/selftest.sh >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 0 ] && ok "selftest sale 0 con el sistema sano" || ko "selftest sale $rc en un sistema sano"
+# Certificado que caduca mañana: el autodiagnóstico DEBE detectarlo.
+dx sh -c 'openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=caduca.local" \
+    -keyout /etc/nginx/tls/caduca.key -out /etc/nginx/tls/caduca.crt >/dev/null 2>&1'
+out=$(dx /usr/local/bin/selftest.sh 2>&1); rc=$?
+[ "$rc" -eq 1 ] && ok "detecta un certificado a 1 día (sale 1)" || ko "no detecta el certificado a punto de caducar (rc=$rc)"
+printf '%s\n' "$out" | grep -q 'caduca\.crt' && ok "señala el certificado concreto" || ko "no nombra el certificado"
+dx rm -f /etc/nginx/tls/caduca.crt /etc/nginx/tls/caduca.key
+dx /usr/local/bin/selftest.sh >/dev/null 2>&1 && ok "vuelve a 0 al retirar el certificado" || ko "sigue fallando tras retirarlo"
+dx grep -q 'result=ok' /var/lib/minivps/selftest.log 2>/dev/null \
+    && ok "deja historial en /var/lib/minivps/selftest.log" || ko "sin historial de autodiagnóstico"
+
+# ── T12. Certificados (cert.sh + certbot) ───────────────────────────────────
+hdr "T12 · certificados: cert.sh y renovación"
+dx sh -c 'command -v certbot >/dev/null' && ok "certbot instalado (imagen congelada)" || ko "certbot AUSENTE"
+dx sh -c 'command -v cert.sh >/dev/null' && ok "cert.sh existe (antes solo se anunciaba)" || ko "cert.sh AUSENTE"
+dx cert.sh list >/dev/null 2>&1 && ok "cert.sh list funciona sin red" || ko "cert.sh list falla"
+# Sin ACME_EMAIL debe negarse con un mensaje claro, no intentar y fallar raro.
+out=$(dx env -u ACME_EMAIL /usr/local/bin/cert.sh issue ejemplo.local 2>&1); rc=$?
+[ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q 'ACME_EMAIL' \
+    && ok "sin ACME_EMAIL falla con mensaje claro (no a medias)" \
+    || ko "sin ACME_EMAIL: rc=$rc, salida inesperada"
+dx test -f /etc/letsencrypt/.acc-mark && ok "/etc/letsencrypt es persistente" || ko "/etc/letsencrypt no persiste"
 
 # ── Resumen ─────────────────────────────────────────────────────────────────
 {

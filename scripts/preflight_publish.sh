@@ -89,13 +89,13 @@ echo "== 3c. Estado persistente y acceso (fallos reales ya ocurridos) =="
 # Recrear el contenedor (lo hace install-minivps.sh) borraba todo lo que no
 # estuviera en un volumen: sitios, claves SSH, Webmin, backups. Estos checks
 # impiden reintroducir el fallo aunque alguien reescriba el compose.
-VOLS="minivps-home minivps-srv minivps-opt minivps-varlog crowdsec-data minivps-state varlib-postgresql varlib-mysql varlib-redis crowdsec-etc nginx-tls nginx-sites nginx-sites-enabled nginx-realip www minivps-etc minivps-backups ssh-keys webmin-etc webmin-var"
+VOLS="minivps-home minivps-srv minivps-opt minivps-varlog crowdsec-data minivps-state varlib-postgresql varlib-mysql varlib-redis crowdsec-etc nginx-tls minivps-letsencrypt nginx-sites nginx-sites-enabled nginx-realip www minivps-etc minivps-backups ssh-keys webmin-etc webmin-var"
 for f in docker-compose.yml docker-compose.bridge.yml; do
     missing=""
     for v in $VOLS; do
         grep -qE "^[[:space:]]+- ${v}:" "$f" || missing="$missing $v"
     done
-    [ -z "$missing" ] && ok "$f declara los 20 volúmenes de estado (21 montajes)" \
+    [ -z "$missing" ] && ok "$f declara los 21 volúmenes de estado (22 montajes)" \
         || bad "$f sin volúmenes:$missing (se pierde al recrear)"
     grep -qE '^[[:space:]]+- \./keys:/etc/minivps/keys:ro' "$f" \
         && ok "$f monta keys/ (acceso SSH documentado)" \
@@ -179,6 +179,42 @@ grep -q 'T9 · presupuesto' scripts/acceptance-lab.sh \
     && ok "suite con T9 (presupuesto)" || bad "la suite no prueba el presupuesto"
 [ -s docs/adr/0010-persistencia-raices-fhs.md ] \
     && ok "ADR-0010 de raíces persistentes" || bad "falta ADR-0010"
+
+echo "== 3e. Estabilidad y automatización (sin cron) =="
+# Medido: nginx y Webmin venían con Restart=no; si morían, el contenedor seguía
+# "arriba" con la web caída. Y `cert.sh` se anunciaba en README sin existir.
+grep -q 'Restart=always' systemd/dropins/nginx.conf \
+    && ok "nginx: drop-in con Restart=always" || bad "nginx sin Restart=always (se queda muerto)"
+grep -q 'Restart=always' systemd/dropins/webmin.conf \
+    && ok "webmin: drop-in con Restart=always" || bad "webmin sin Restart=always"
+grep -q 'OnFailure=minivps-alert@%n.service' systemd/dropins/nginx.conf \
+    && ok "OnFailure declarado (fallo persistente)" || bad "sin OnFailure: los fallos no dejan rastro"
+for f in scripts/health-guard.sh scripts/selftest.sh scripts/cert.sh scripts/alert.sh \
+         systemd/minivps-health-guard.service systemd/minivps-health-guard.timer \
+         systemd/minivps-selftest.service systemd/minivps-selftest.timer \
+         systemd/minivps-cert-renew.service systemd/minivps-cert-renew.timer \
+         systemd/minivps-alert@.service; do
+    [ -s "$f" ] && ok "$f" || bad "$f ausente"
+done
+for f in scripts/health-guard.sh scripts/selftest.sh scripts/cert.sh scripts/alert.sh; do
+    bash -n "$f" 2>/dev/null && ok "sintaxis $(basename "$f")" || bad "sintaxis $(basename "$f")"
+done
+grep -q 'certbot' Dockerfile && ok "certbot en la imagen" || bad "certbot ausente: cert.sh no puede emitir"
+grep -q 'minivps-health-guard.timer' Dockerfile && ok "health-guard.timer se habilita" || bad "health-guard.timer no se habilita"
+grep -q 'minivps-selftest.timer' Dockerfile && ok "selftest.timer se habilita" || bad "selftest.timer no se habilita"
+grep -q 'minivps-cert-renew.timer' Dockerfile && ok "cert-renew.timer se habilita" || bad "cert-renew.timer no se habilita"
+grep -q 'systemctl mask .*motd-news.timer' Dockerfile && ok "timers inútiles enmascarados" || bad "timers inútiles activos"
+grep -q 'apply_systemd_dropins' scripts/first-boot.sh \
+    && ok "drop-ins del operador se reinstalan al arrancar" || bad "drop-ins del operador se pierden"
+grep -q 'minivps-letsencrypt:/etc/letsencrypt' docker-compose.yml \
+    && ok "estado de certbot persistente" || bad "/etc/letsencrypt sin volumen: la renovación se pierde"
+grep -q 'T10 · autocuración' scripts/acceptance-lab.sh && ok "suite con T10" || bad "la suite no prueba autocuración"
+grep -q 'T11 · autodiagnóstico' scripts/acceptance-lab.sh && ok "suite con T11" || bad "la suite no prueba autodiagnóstico"
+grep -q 'T12 · certificados' scripts/acceptance-lab.sh && ok "suite con T12" || bad "la suite no prueba certificados"
+[ -s docs/adr/0011-estabilidad-automatizacion.md ] \
+    && ok "ADR-0011 de estabilidad" || bad "falta ADR-0011"
+grep -q 'command -v cron\|install .*cron' Dockerfile && bad "cron instalado: dos planificadores en el mismo contenedor" \
+    || ok "sin cron (un solo planificador: systemd timers)"
 grep -q 'max-size' docker-compose.bridge.yml \
     && ok "bridge: logs de Docker con tope" || bad "bridge sin logging: json-file crece sin límite"
 grep -q 'var/log/minivps-apps' scripts/vps-add-service \

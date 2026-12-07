@@ -1,3 +1,86 @@
+# Informe de pruebas — ciclo 1.7.0 (estabilidad y automatización)
+
+**Fecha:** 2026-12-07 · **Imagen:** `minivps-base:acc7` · **Host:** EliAgentLabServer
+**Comando reproducible:**
+
+```bash
+bash scripts/acceptance-lab.sh --image minivps-base:acc7 --project mvacc2 \
+     --ports 59081 59444 59511 51101 --keep
+```
+
+Ciclo que cierra la pregunta «¿y si un servicio se cae a las 3 de la mañana?». **No se instaló
+cron**: un solo planificador (systemd timers). ADR-0011.
+
+## Hallazgos de este ciclo (medidos)
+
+| # | Fallo | Evidencia |
+|---|---|---|
+| E1 | **nginx con `Restart=no`** y `Type=forking`: si muere, se queda muerto. El `restart: unless-stopped` de Docker no actúa porque el PID 1 sigue vivo | `systemctl show -p Restart nginx` → `no` |
+| E2 | **Webmin igual**: `Restart=no` | `systemctl show -p Restart webmin` |
+| E3 | **`cert.sh` no existía** y no había cliente ACME, aunque README y `vps-add-service` lo anuncian: los autofirmados caducaban a 365 días sin aviso | `command -v cert.sh` → nada; `command -v certbot` → nada |
+| E4 | Los drop-ins de `/etc/systemd/system` viven fuera de volumen: un `systemctl edit` se pierde al recrear | `/etc` no está en los montajes |
+| E5 | Timers inútiles activos: `fstrim`, `e2scrub_all`, `motd-news`, `apt-daily*` | `list-unit-files --state=enabled` |
+| E6 | Sin historial de fallos: el journal rota y a las 3:00 nadie lo mira | ausencia de `OnFailure=` |
+
+## Salida literal de los bloques nuevos
+
+```
+== T10 · autocuración (servicio caído vuelve solo) ==
+  PASS  nginx: Restart=always (drop-in aplicado)
+  PASS  webmin: Restart=always
+  PASS  health-guard.timer habilitado
+  PASS  nginx vuelve solo tras matar el master (sin tocar nada)
+  PASS  sirve 200 tras la recuperación
+  PASS  parada explícita respetada
+  PASS  health-guard levanta un servicio parado
+  PASS  health-guard deja constancia de la recuperación
+
+== T11 · autodiagnóstico (certs, reloj, disco, journal) ==
+  PASS  selftest.timer habilitado
+  PASS  cert-renew.timer habilitado
+  PASS  selftest sale 0 con el sistema sano
+  PASS  detecta un certificado a 1 día (sale 1)
+  PASS  señala el certificado concreto
+  PASS  vuelve a 0 al retirar el certificado
+  PASS  deja historial en /var/lib/minivps/selftest.log
+
+== T12 · certificados: cert.sh y renovación ==
+  PASS  certbot instalado (imagen congelada)
+  PASS  cert.sh existe (antes solo se anunciaba)
+  PASS  cert.sh list funciona sin red
+  PASS  sin ACME_EMAIL falla con mensaje claro (no a medias)
+  PASS  /etc/letsencrypt es persistente
+
+== RESUMEN ==
+PASS=109 FAIL=0 SKIP=0
+imagen=minivps-base:acc7 puertos=59081/59444/59511/51101
+fecha=2026-12-07T17:48:32Z host=EliAgentLabServer
+RESULTADO: ACEPTADO
+```
+
+`bash scripts/preflight_publish.sh` → **exit 0**.
+
+## Cómo falló el test antes de dar verde (y qué se corrigió)
+
+- El primer intento buscaba el texto `caduca.local` cuando el fichero se llama `caduca.crt`:
+  falso negativo del test, no del producto.
+- `selftest` contaba como fallo el ruido normal de arranque de un contenedor (multipathd,
+  SMBus del hipervisor, disquete inexistente, desmontaje de volúmenes al parar). Ahora hay una
+  lista explícita de ruido y el código de salida es 1 (no el número de hallazgos).
+- El drop-in de prueba se llamaba `minivps-selftest.conf` y se instalaba en `minivps-selftest.d`
+  (sin `.service`): ahora se asume `.service` cuando el nombre no trae tipo.
+
+## Lo que este ciclo no prueba
+
+- **Emisión real de Let's Encrypt**: exige dominio apuntando y 80 alcanzable desde Internet
+  (la VM está tras NAT, solo 9808 reenviado). Se validó `cert.sh list`, el fallo claro sin
+  `ACME_EMAIL` y la persistencia de `/etc/letsencrypt`; el flujo `issue --staging` necesita red
+  pública.
+- Renovación a los 60 días reales (no se puede acelerar sin tocar el reloj).
+- Cuota dura por usuario (loop ext4): sigue siendo presupuesto + alerta.
+
+---
+
 # Informe de pruebas — ciclo 1.6.0 (logs + raíces persistentes)
 
 **Fecha:** 2026-12-07 · **Imagen:** `minivps-base:acc5` · **Host:** EliAgentLabServer
