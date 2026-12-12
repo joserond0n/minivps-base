@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# acceptance-lab.sh — Suite de aceptación del Mini-VPS base.
+#
+#   bash scripts/acceptance-lab.sh --image <imagen> [--keep]
+#   bash scripts/acceptance-lab.sh --image minivps-base:test \
+#        --project mvacc2 --ports 59081 59443 59809 51000 [--keep]
+#
+# Verifica lo que se exige antes de publicar:
+#   T1 arranque + healthcheck + aprovisionamiento
+#   T2 acceso SSH real por clave (y control negativo con clave no autorizada)
+#   T3 PERSISTENCIA: datos en /root, /var/www, /srv y sites-available sobreviven
+#      a `compose down` + `up`
+#   T4 la clave SSH sobrevive y no se duplica tras recrear
+#   T5 WAF: petición normal 200
+#   T6 segunda instancia en paralelo (sin colisión de container_name)
+#
+# Sale 0 SOLO si todo pasa. Imprime PASS=n FAIL=m y RESULTADO: ACEPTADO|RECHAZADO.
+# Sin esas dos líneas no se declara «publicado».
+set -uo pipefail
+
+IMAGE=""; PROJECT="mvacc"; KEEP=0
+PORTS=(59081 59443 59809 51000)
+
+log()  { printf '[acceptance] %s\n' "$*"; }
+fail() { printf '[acceptance] FALLO: %s\n' "$*" >&2; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --image)   IMAGE="${2:-}"; shift 2 ;;
+        --project) PROJECT="${2:-}"; shift 2 ;;
+        --ports)   shift; PORTS=(); while [ $# -gt 0 ] && [[ "$1" =~ ^[0-9]+$ ]]; do PORTS+=("$1"); shift; done ;;
+        --keep)    KEEP=1; shift ;;
+        -h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+        *) fail "opción desconocida: $1"; exit 2 ;;
+    esac
+done
+
+[ -n "$IMAGE" ] || { fail "falta --image"; exit 2; }
+[ "${#PORTS[@]}" -eq 4 ] || { fail "se esperaban 4 puertos (http https ssh webmin)"; exit 2; }
+P_HTTP=${PORTS[0]}; P_HTTPS=${PORTS[1]}; P_SSH=${PORTS[2]}; P_WEBMIN=${PORTS[3]}
+
+WORK=$(mktemp -d /tmp/mvacc.XXXXXX)
+CONTAINER="${PROJECT}-vps"
+PASS=0; FAIL=0
+ok()   { PASS=$((PASS+1)); log "PASS  $*"; }
+bad()  { FAIL=$((FAIL+1)); fail "$*"; }
+check(){ if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+# Los checks de fichero se hacen con docker exec + grep DENTRO del contenedor.
+# No se usa eval: un `|| echo` dentro de un comando compuesto evalúa al shell
+# local y da falsos negativos (medido: los 4 checks de T3 fallaban aunque el
+# dato estaba presente).
+file_has() { docker exec "$CONTAINER" grep -qx "$2" "$3" >/dev/null 2>&1; }
+
+cleanup() {
+    if [ "$KEEP" = "0" ]; then
+        ( cd "$WORK" 2>/dev/null && docker compose -p "$PROJECT" down >/dev/null 2>&1 )
+        docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+        rm -rf "$WORK"
+    else
+        log "restos conservados en $WORK (proyecto $PROJECT)"
+    fi
+}
+trap cleanup EXIT
+
+# ── Escenario ───────────────────────────────────────────────────────────────
+# El compose se resuelve ANTES de cambiar de directorio: con `cd "$WORK"` hecho
+# primero, una invocación con ruta relativa (`bash scripts/x.sh`) dejaba de
+# resolver y la suite abortaba (medido).
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)
+REPO_ROOT=$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd)
+COMPOSE_SRC=""
+for cand in "$REPO_ROOT/docker-compose.bridge.yml" "$SCRIPT_DIR/docker-compose.bridge.yml"; do
+    if [ -f "$cand" ]; then COMPOSE_SRC="$cand"; break; fi
+done
+if [ -z "$COMPOSE_SRC" ]; then
+    fail "no se encuentra docker-compose.bridge.yml junto al script (repo incompleto)"
+    exit 2
+fi
+
+cd "$WORK" || exit 2
+# Se prueba SIEMPRE el compose del árbol de trabajo, nunca el publicado por red:
+# el fallback por curl bajaba origin/main y la suite verificaba una versión
+# distinta a la del repo local (medido: los volúmenes nuevos no entraban y la
+# persistencia fallaba aunque el fix era correcto).
+cp "$COMPOSE_SRC" docker-compose.yml
+log "compose de origen: $COMPOSE_SRC"
+# Guardia: sin los volúmenes de datos, la prueba de persistencia no puede pasar.
+if ! grep -q 'minivps-home:' docker-compose.yml; then
+    fail "el compose no declara minivps-home: los datos NO persistirían"
+    exit 2
+fi
+
+mkdir -p keys
+ssh-keygen -q -t ed25519 -N '' -f "$WORK/keys/test" <<<y >/dev/null 2>&1
+cp "$WORK/keys/test.pub" "$WORK/keys/authorized_keys"
+
+cat > docker-compose.override.yml <<YAML
+services:
+  minivps:
+    container_name: !override ${CONTAINER}
+    ports: !override
+      - "${P_HTTP}:80"
+      - "${P_HTTPS}:443"
+      - "${P_SSH}:22"
+      - "${P_WEBMIN}:10000"
+    volumes:
+      - ./keys:/etc/minivps/keys:ro
+    environment:
+      SSH_ALLOW_PASSWORD: "0"
+YAML
+
+wait_ready() {
+    local i st prov
+    for i in $(seq 1 60); do
+        st=$(docker inspect -f '{{.State.Health.Status}}' "$CONTAINER" 2>/dev/null || echo none)
+        prov=$(docker exec "$CONTAINER" test -f /var/lib/minivps/.provisioned 2>/dev/null && echo yes || echo no)
+        if [ "$st" = "healthy" ] && [ "$prov" = "yes" ]; then return 0; fi
+        sleep 5
+    done
+    return 1
+}
+
+ssh_probe() {
+    timeout 20 ssh -i "$WORK/keys/test" -o BatchMode=yes -o ConnectTimeout=8 \
+        -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -p "$P_SSH" root@127.0.0.1 "$1" 2>/dev/null
+}
+
+# ── T1: arranque ────────────────────────────────────────────────────────────
+log "T1 — arranque de $IMAGE"
+IMAGE_REF="$IMAGE" docker compose -p "$PROJECT" up -d >/dev/null 2>&1
+if wait_ready; then ok "T1 arranque, healthcheck y aprovisionamiento"; else bad "T1 no llegó a healthy/provisioned"; fi
+
+# ── T2: SSH por clave ───────────────────────────────────────────────────────
+log "T2 — acceso SSH"
+OUT=$(ssh_probe 'echo SSH_ENTRADA_OK; whoami')
+if [ "$OUT" = "SSH_ENTRADA_OK
+root" ]; then ok "T2 SSH por clave autorizada entra como root"; else bad "T2 SSH por clave falló (salida: '$OUT')"; fi
+
+# control negativo: una clave NO autorizada debe ser rechazada.
+# La clave intrusa se genera FUERA de keys/: todo lo que se deja en ese
+# directorio lo importa ssh-keys-sync.sh en el siguiente arranque, así que
+# ponerla ahí convertiría el control negativo en una clave válida tras
+# recrear el contenedor (medido).
+mkdir -p "$WORK/fuera"
+ssh-keygen -q -t ed25519 -N '' -f "$WORK/fuera/intrusa" <<<y >/dev/null 2>&1
+if timeout 20 ssh -i "$WORK/fuera/intrusa" -o BatchMode=yes -o ConnectTimeout=8 \
+     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+     -p "$P_SSH" root@127.0.0.1 'echo NO_DEBERIA' >/dev/null 2>&1; then
+    bad "T2 control negativo: una clave NO autorizada entró"
+else
+    ok "T2 control negativo: clave no autorizada rechazada"
+fi
+
+# ── T3: persistencia ────────────────────────────────────────────────────────
+log "T3 — persistencia frente a compose down + up"
+docker exec "$CONTAINER" sh -c 'echo "DATA-MARCA-42" > /root/mi-data.txt' 2>/dev/null
+docker exec "$CONTAINER" sh -c 'echo "SITIO-42" > /var/www/html/sitio.txt' 2>/dev/null
+docker exec "$CONTAINER" sh -c 'mkdir -p /srv/app && echo "SRV-42" > /srv/app/dato.txt' 2>/dev/null
+docker exec "$CONTAINER" sh -c 'mkdir -p /etc/nginx/sites-available && echo "# SITE-42" > /etc/nginx/sites-available/persistente.conf' 2>/dev/null
+
+docker compose -p "$PROJECT" down >/dev/null 2>&1
+IMAGE_REF="$IMAGE" docker compose -p "$PROJECT" up -d >/dev/null 2>&1
+if wait_ready; then ok "T3 recreación vuelve a healthy"; else bad "T3 no volvió a healthy tras recrear"; fi
+
+check "T3 /root sobrevive a la recreación" 'file_has x "DATA-MARCA-42" /root/mi-data.txt'
+check "T3 /var/www sobrevive a la recreación" 'file_has x "SITIO-42" /var/www/html/sitio.txt'
+check "T3 /srv sobrevive a la recreación" 'file_has x "SRV-42" /srv/app/dato.txt'
+check "T3 sites-available sobrevive a la recreación" 'file_has x "# SITE-42" /etc/nginx/sites-available/persistente.conf'
+
+# ── T4: la clave sobrevive y no se duplica ──────────────────────────────────
+log "T4 — authorized_keys tras recreación"
+OUT=$(ssh_probe 'echo SSH_ENTRADA_OK; whoami')
+if [ "$OUT" = "SSH_ENTRADA_OK
+root" ]; then ok "T4 SSH por clave sigue entrando tras recrear"; else bad "T4 SSH por clave roto tras recrear"; fi
+NLINES=$(docker exec "$CONTAINER" sh -c 'grep -c . /root/.ssh/authorized_keys 2>/dev/null || echo 0' | tr -dc '0-9')
+if [ "$NLINES" = "1" ]; then ok "T4 una sola clave registrada (sin duplicados)"; else bad "T4 se esperaba 1 clave, hay '$NLINES'"; fi
+# El sync importa TODO lo que haya en keys/: la clave no autorizada debe seguir
+# fuera incluso después de un arranque que ejecutó ssh-keys-sync.sh.
+if timeout 20 ssh -i "$WORK/fuera/intrusa" -o BatchMode=yes -o ConnectTimeout=8 \
+     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+     -p "$P_SSH" root@127.0.0.1 'echo NO_DEBERIA' >/dev/null 2>&1; then
+    bad "T4 una clave no autorizada entró tras recrear"
+else
+    ok "T4 el sync no importó claves ajenas a keys/"
+fi
+
+# ── T5: WAF (HTTP, puerto publicado) ────────────────────────────────────────
+# Se consulta por HTTP :P_HTTP. El :P_HTTPS no abre listener hasta que se
+# publica el primer sitio (nginx no arranca el 443 sin server), así que usarlo
+# aquí mediría otra cosa: daría 000 por diseño, no por fallo.
+log "T5 — WAF (petición normal)"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "http://127.0.0.1:${P_HTTP}/nginx-health" || echo 000)
+if [ "$CODE" = "200" ]; then ok "T5 petición normal 200"; else bad "T5 petición normal devolvió $CODE"; fi
+
+# ── T6: instancia paralela sin colisión ─────────────────────────────────────
+log "T6 — segunda instancia en paralelo (container_name)"
+OTHER="${PROJECT}-vps2"
+docker rm -f "$OTHER" >/dev/null 2>&1 || true
+if docker run -d --name "$OTHER" --privileged --cgroupns=host \
+     --tmpfs /run --tmpfs /run/lock "$IMAGE" >/dev/null 2>&1; then
+    ok "T6 segunda instancia arranca en paralelo"
+    docker rm -f "$OTHER" >/dev/null 2>&1 || true
+else
+    bad "T6 no se pudo arrancar una segunda instancia"
+fi
+
+# ── Resumen ─────────────────────────────────────────────────────────────────
+echo
+printf 'PASS=%d FAIL=%d\n' "$PASS" "$FAIL"
+if [ "$FAIL" -eq 0 ]; then
+    echo "RESULTADO: ACEPTADO"
+    exit 0
+fi
+echo "RESULTADO: RECHAZADO"
+exit 1

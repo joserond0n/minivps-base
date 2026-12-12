@@ -95,6 +95,16 @@ brand "$TPL/captcha.html" \
 # sshd solo ofrece publickey. Para entrar con contraseña hay que habilitarlo de
 # forma explícita con SSH_ALLOW_PASSWORD=1 (riesgo aceptado, ver SECURITY.md).
 #
+# Las CLAVES PÚBLICAS se importan aquí desde el volumen /etc/minivps/keys antes
+# de escribir sshd_config: sin este paso la imagen nacía con `authorized_keys`
+# inexistente y el primer login devolvía «Permission denied (publickey)» sin
+# explicación posible. `ssh-keys-sync.sh` es idempotente (no duplica).
+if /usr/local/bin/ssh-keys-sync.sh; then
+    log "SSH: claves importadas desde /etc/minivps/keys"
+else
+    log "AVISO: ssh-keys-sync.sh falló; se continúa sin claves importadas"
+fi
+#
 # Si el operador ya lo gestionó a mano (vps-admin-access deja esta marca), NO se
 # toca: si no, el primer arranque pisaba su configuración y el login volvía a dar
 # "Permission denied (publickey)" sin explicación.

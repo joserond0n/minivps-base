@@ -32,8 +32,32 @@ services:
       SSH_ROOT_PASSWORD: ${SSH_ROOT_PASSWORD:-}
 
     volumes:
+      # ── Datos de CrowdSec y TLS ────────────────────────────────────────────
       - crowdsec-data:/var/lib/crowdsec/data
       - nginx-tls:/etc/nginx/tls
+
+      # ── Claves SSH de entrada ──────────────────────────────────────────────
+      # Se monta el DIRECTORIO, nunca el fichero: un bind de fichero inexistente
+      # lo crea como directorio y sshd deja de leer claves.
+      - ./keys:/etc/minivps/keys:ro
+
+      # ── Raíces persistentes ────────────────────────────────────────────────
+      # Sin esto, /root, /var/www, /srv, /opt y los sitios de nginx viven en la
+      # capa escribible y se pierden al recrear el contenedor.
+      - minivps-home:/root
+      - minivps-www:/var/www
+      - minivps-srv:/srv
+      - minivps-opt:/opt
+      - minivps-sites:/etc/nginx/sites-available
+      - minivps-sites-enabled:/etc/nginx/sites-enabled
+      - minivps-varlog:/var/log
+      - minivps-state:/var/lib/minivps
+
+      # /var/lib se monta por SERVICIO, nunca entero: contiene dpkg y systemd
+      # y congelaría la actualización de imagen.
+      - minivps-postgresql:/var/lib/postgresql
+      - minivps-mysql:/var/lib/mysql
+      - minivps-redis:/var/lib/redis
 
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/nginx-health"]
@@ -51,3 +75,14 @@ services:
 volumes:
   crowdsec-data:
   nginx-tls:
+  minivps-home:
+  minivps-www:
+  minivps-srv:
+  minivps-opt:
+  minivps-sites:
+  minivps-sites-enabled:
+  minivps-varlog:
+  minivps-state:
+  minivps-postgresql:
+  minivps-mysql:
+  minivps-redis:
