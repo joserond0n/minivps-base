@@ -1,6 +1,11 @@
 # syntax=docker/dockerfile:1.7
 # Mini-VPS BASE — imagen autocontenida, liviana y de paquetes CONGELADOS.
 #
+# Version de la imagen: IMAGE_VERSION (build-arg). Debe coincidir con la ultima
+# entrada del CHANGELOG y con el tag publicado. `scripts/check-release-docs.sh`
+# falla si no coinciden, para que ningun cambio llegue a una imagen sin su
+# entrada de changelog y su nota de despliegue.
+#
 # Principios (en este orden):
 #   1. Autocontenida: todo se instala y configura en build; el despliegue no ejecuta
 #      apt ni descarga nada.
@@ -19,6 +24,15 @@ ARG DEBIAN_FRONTEND=noninteractive
 ARG TZ=America/Santo_Domingo
 ARG APPSEC_MODE=inband
 ARG FREEZE=1
+# Version de la imagen; la inyecta el CI o el build local. Se expone como label
+# OCI para que `docker inspect` responda que version corre un despliegue.
+ARG IMAGE_VERSION=0.0.0-dev
+LABEL org.opencontainers.image.title="minivps-base" \
+      org.opencontainers.image.description="Mini-VPS base: Ubuntu + nginx + CrowdSec + Webmin, autocontenida y de paquetes congelados" \
+      org.opencontainers.image.version="${IMAGE_VERSION}" \
+      org.opencontainers.image.source="https://github.com/joserond0n/minivps-base" \
+      org.opencontainers.image.licenses="SEE LICENSE IN NOTICE.md" \
+      org.opencontainers.image.vendor="AR Multiservices Int."
 ENV TZ=${TZ}
 
 # ── 1. Recorte desde dpkg ────────────────────────────────────────────────────
