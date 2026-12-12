@@ -74,3 +74,44 @@ Formato: `- [Síntoma] → [Causa medida] → [Acción correcta] → [Cómo se v
 - **Trivy DS-0002 (HIGH, sin `USER` no-root)** es estructural: el contenedor necesita
   `privileged` + systemd como PID 1. Está declarado en `SECURITY.md` §1. No silenciar la regla:
   documentarla.
+
+## 6. Bugs propios del arnés y del agente (registro obligatorio)
+
+Estos defectos **los cometió el propio agente** al construir la suite y la documentación.
+Se registran porque el criterio de esta sección es tan exigente como el del producto: un
+arnés con bugs invalida conclusiones.
+
+- **`FALLO: T4 se esperaba 1 clave, hay '2'` en una imagen correcta** → no era un bug del
+  sync: quedaban **volúmenes huérfanos** (`*_minivps-home` con `authorized_keys` de una
+  corrida anterior) y el `docker compose down` del arnés no los borraba; `--project` distinto
+  con `container_name` de otro proyecto los reutilizaba. → limpiar SIEMPRE
+  (`docker rm -f` + `docker volume rm` del proyecto) y verificar con una corrida limpia antes
+  de declarar un defecto del producto. → **corrida limpia = `PASS=13 FAIL=0 ACEPTADO`**;
+  si no se reproduce en limpio, el defecto era del arnés o del entorno.
+- **`check` con `eval` y `|| echo`** devolvía falsos negativos en T3 (los cuatro checks de
+  persistencia fallaban con los datos presentes). → funciones explícitas (`file_has`), sin `eval`.
+- **La suite tomaba el compose de `origin/main` por `curl`** cuando el path local fallaba:
+  verificaba otra versión y daba falsos rojos. → resolver el compose ANTES de `cd` y tomar
+  siempre el árbol de trabajo; abortar si no se encuentra.
+- **La clave del control negativo se generaba dentro de `keys/`**, y el sync la importaba:
+  el control negativo pasaba a ser positivo tras recrear. → generarla fuera de `keys/`.
+- **`python3 -c` con heredoc/pipe en scripts bash** producía `0\nerr` y rompía la
+  clasificación. → usar `--output` a fichero + `python3 -c` en línea, y `${VAR:-err}`.
+- **`N/A` se contaba como `NO_VERIFICABLE`** y `riesgo declarado` caía en el `case` por defecto.
+  → clasificar explícitamente los cuatro estados.
+- **Fallo recurrente de mi parte**: declarar "verificado" tras una prueba que nunca falló.
+  Todo gate debe probarse contra un caso roto a propósito antes de confiar en su verde.
+
+## 7. Documentación de auditoría
+
+- **`docs/audit/INDEX.md` es generado, no redactado.** `bash scripts/audit-index.sh --image <ref>`
+  mide 17 controles contra el repositorio y la imagen; a mano solo se mantiene `SECURITY.md`
+  (riesgos y firma del propietario). Editar el índice a mano invalida la auditoría.
+- **Cuatro estados, nunca dos**: `PASA` · `FALLA` · `riesgo declarado` · `NO_VERIFICABLE`.
+  Un control que no se puede medir se marca `NO_VERIFICABLE`; **no se inventa evidencia**.
+- **Un agente mide y reporta la postura; no decide riesgo.** El riesgo aceptado lo firma el
+  propietario en `SECURITY.md`. Regla de desacuerdo entre agentes: ante conflicto, prevalece
+  la ciberseguridad y la decisión de riesgo escala al propietario.
+- **El índice declara explícitamente lo que NO demuestra** (informe firmado, categorización de
+  datos, riesgo de negocio). Prometer más cobertura de la real también es un fallo de auditoría.
+
