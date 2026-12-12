@@ -1,0 +1,18 @@
+[Unit]
+Description=Mini-VPS WAF — importa las claves SSH de /etc/minivps/keys
+# Sin ConditionPathExists: corre en CADA arranque. Una clave añadida después del
+# aprovisionamiento debe registrarse igual, y minivps-first-boot.service no vuelve
+# a ejecutarse una vez creada la marca .provisioned.
+After=local-fs.target
+Before=ssh.service
+Wants=ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ssh-keys-sync.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

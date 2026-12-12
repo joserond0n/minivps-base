@@ -4,7 +4,11 @@
 services:
   minivps:
     image: ${IMAGE_REF:-ghcr.io/joserond0n/minivps-base:latest}
-    container_name: minivps-bridge
+    # Sin container_name fijo: dos instancias en paralelo (o una corrida de
+    # pruebas junto a la de producción) chocaban con
+    # «Conflict. The container name "/minivps-bridge" is already in use».
+    # Compose nombra <proyecto>-minivps-1; para el nombre corto de siempre:
+    #   docker compose -p minivps up -d   → minivps-minivps-1
     restart: unless-stopped
     privileged: true
     cgroup: host
@@ -32,8 +36,38 @@ services:
       SSH_ALLOW_PASSWORD: ${SSH_ALLOW_PASSWORD:-0}
       SSH_ROOT_PASSWORD: ${SSH_ROOT_PASSWORD:-}
     volumes:
+      # ── Datos de CrowdSec y TLS (ya existían) ──────────────────────────────
       - crowdsec-data:/var/lib/crowdsec/data
       - nginx-tls:/etc/nginx/tls
+
+      # ── Claves SSH de entrada (nuevo) ──────────────────────────────────────
+      # Se monta el DIRECTORIO, nunca el fichero: un bind de fichero inexistente
+      # (./keys/authorized_keys:/root/.ssh/authorized_keys) lo crea como
+      # directorio y sshd deja de leer claves. first-boot.sh copia desde aquí
+      # en cada arranque, con deduplicación.
+      - ./keys:/etc/minivps/keys:ro
+
+      # ── Raíces persistentes (nuevo) ────────────────────────────────────────
+      # Antes solo sobrevivían crowdsec-data y nginx-tls: /root, /var/www,
+      # /srv, /opt y los sitios de nginx vivían en la capa escribible y se
+      # perdían al recrear el contenedor (medido: `compose down` + `up`
+      # borraba authorized_keys y los datos de usuario).
+      # Se montan RAÍCES, no rutas sueltas, para que los usuarios y proyectos
+      # futuros persistan sin tocar el compose otra vez.
+      - minivps-home:/root
+      - minivps-www:/var/www
+      - minivps-srv:/srv
+      - minivps-opt:/opt
+      - minivps-sites:/etc/nginx/sites-available
+      - minivps-sites-enabled:/etc/nginx/sites-enabled
+      - minivps-varlog:/var/log
+      - minivps-state:/var/lib/minivps
+
+      # /var/lib se monta por SERVICIO, nunca entero: contiene dpkg y systemd
+      # y congelaría la actualización de imagen.
+      - minivps-postgresql:/var/lib/postgresql
+      - minivps-mysql:/var/lib/mysql
+      - minivps-redis:/var/lib/redis
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/nginx-health"]
       interval: 30s
@@ -44,3 +78,14 @@ services:
 volumes:
   crowdsec-data:
   nginx-tls:
+  minivps-home:
+  minivps-www:
+  minivps-srv:
+  minivps-opt:
+  minivps-sites:
+  minivps-sites-enabled:
+  minivps-varlog:
+  minivps-state:
+  minivps-postgresql:
+  minivps-mysql:
+  minivps-redis:

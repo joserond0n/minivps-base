@@ -1,5 +1,135 @@
 # Informe de pruebas — último ciclo
 
+**Fecha:** 2026-12-12 · **Imagen:** `minivps-base:fix-persist` (1.67 GB, Ubuntu 24.04 + CrowdSec + nginx 1.24 + Webmin)
+**Rama:** `fix/persistencia-ssh-volumenes` · **Host:** EliAgentLabServer (2 vCPU, 7,8 GiB, docker 29.10.1)
+
+**Comando reproducible:**
+
+```bash
+cd /srv/eli-git/minivps-base
+bash scripts/acceptance-lab.sh --image minivps-base:fix-persist \
+     --project mvaccv5 --ports 59091 59453 59819 51100
+```
+
+---
+
+## 1. Qué se corrigió en este ciclo
+
+| Defecto | Medición antes | Estado |
+|---|---|---|
+| `authorized_keys` inexistente → `Permission denied (publickey)` siempre | `cannot open /root/.ssh/authorized_keys`; el compose no montaba `keys/` | corregido |
+| Pérdida de datos al recrear | `compose down`+`up` borraba `/root/mi-data.txt`, `/var/www/html/sitio.txt` y `authorized_keys` | corregido |
+| `container_name` fijo | `Conflict. The container name "/minivps-bridge" is already in use` | corregido |
+| Sin suite de aceptación en el repo | no existía `scripts/acceptance-lab.sh` | añadida |
+
+## 2. Suite de aceptación — resultado real
+
+Dos corridas **independientes**, misma imagen, proyectos y puertos distintos:
+
+| Prueba | mvaccv5 | mvaccv6 |
+|---|---|---|
+| T1 arranque + healthcheck + aprovisionamiento | PASS | PASS |
+| T2 SSH por clave autorizada entra como root | PASS | PASS |
+| T2 control negativo (clave no autorizada rechazada) | PASS | PASS |
+| T3 recreación vuelve a healthy | PASS | PASS |
+| T3 `/root` sobrevive a la recreación | PASS | PASS |
+| T3 `/var/www` sobrevive a la recreación | PASS | PASS |
+| T3 `/srv` sobrevive a la recreación | PASS | PASS |
+| T3 `sites-available` sobrevive a la recreación | PASS | PASS |
+| T4 SSH por clave sigue entrando tras recrear | PASS | PASS |
+| T4 una sola clave registrada (sin duplicados) | PASS | PASS |
+| T4 el sync no importó claves ajenas a `keys/` | PASS | PASS |
+| T5 petición normal 200 | PASS | PASS |
+| T6 segunda instancia arranca en paralelo | PASS | PASS |
+
+```
+PASS=13 FAIL=0
+RESULTADO: ACEPTADO
+```
+
+Salida íntegra de la corrida `mvaccv5`:
+
+```
+[acceptance] compose de origen: /srv/eli-git/minivps-base/docker-compose.bridge.yml
+[acceptance] T1 — arranque de minivps-base:fix-persist
+[acceptance] PASS  T1 arranque, healthcheck y aprovisionamiento
+[acceptance] T2 — acceso SSH
+[acceptance] PASS  T2 SSH por clave autorizada entra como root
+[acceptance] PASS  T2 control negativo: clave no autorizada rechazada
+[acceptance] T3 — persistencia frente a compose down + up
+[acceptance] PASS  T3 recreación vuelve a healthy
+[acceptance] PASS  T3 /root sobrevive a la recreación
+[acceptance] PASS  T3 /var/www sobrevive a la recreación
+[acceptance] PASS  T3 /srv sobrevive a la recreación
+[acceptance] PASS  T3 sites-available sobrevive a la recreación
+[acceptance] T4 — authorized_keys tras recreación
+[acceptance] PASS  T4 SSH por clave sigue entrando tras recrear
+[acceptance] PASS  T4 una sola clave registrada (sin duplicados)
+[acceptance] PASS  T4 el sync no importó claves ajenas a keys/
+[acceptance] T5 — WAF (petición normal)
+[acceptance] PASS  T5 petición normal 200
+[acceptance] T6 — segunda instancia en paralelo (container_name)
+[acceptance] PASS  T6 segunda instancia arranca en paralelo
+
+PASS=13 FAIL=0
+RESULTADO: ACEPTADO
+```
+
+## 3. Doctor: la suite rechaza cuando debe
+
+Antes de estabilizar el arnés se ejecutó contra la imagen y **rechazó** dos veces por
+defectos reales del propio arnés (no del producto):
+
+- `PASS=6 FAIL=6`: T3 fallaba porque probaba el compose de `origin/main` (el fallback por
+  `curl` bajaba el publicado). La persistencia del producto **sí** funcionaba: verificado a
+  mano con `compose down`+`up` y los cuatro ficheros intactos.
+- `PASS=11 FAIL=1`: T4 contaba 2 claves porque la suite dejaba la clave del control negativo
+  dentro de `keys/`, y el sync la importaba (comportamiento correcto del sync).
+
+Evidencia de que el gate no da verde por defecto: para pasar hubo que corregir el producto
+**y** el arnés.
+
+## 4. Gates de seguridad
+
+| Gate | Comando | Resultado |
+|---|---|---|
+| Gitleaks | `gitleaks dir .` sobre export limpio | **0 hallazgos** (`no leaks found`) |
+| Semgrep | `semgrep --config=p/bash scripts/` | **0 hallazgos** |
+| Trivy (repo) | `trivy fs --scanners misconfig,secret --severity CRITICAL,HIGH` | 1 HIGH: **DS-0002** (sin `USER` no-root) |
+
+**DS-0002 es un riesgo aceptado y documentado**, no un defecto a corregir: el contenedor
+corre `privileged` con systemd como PID 1 por diseño (necesita `systemctl` real para nginx,
+crowdsec, ssh y webmin). Un `USER` no-root rompería el producto. Riesgo y alcance en
+`SECURITY.md` §1. No se silencia la regla: se declara.
+
+## 5. Verificación manual complementaria
+
+Ejecutada aparte de la suite para no depender de un único arnés:
+
+```
+mounts reales:
+  volume  <proyecto>_minivps-home  -> /root
+  volume  <proyecto>_minivps-srv   -> /srv
+  volume  <proyecto>_minivps-www   -> /var/www
+  bind    /ruta/keys               -> /etc/minivps/keys
+
+antes de recrear:  DATA-42 / WWW-42 / SRV-42  (/root, /var/www/html, /srv/app)
+compose down + up
+después:           DATA-42 / WWW-42 / SRV-42  intactos; sites-available también
+```
+
+## 6. Lo que NO se pudo verificar aquí
+
+- Emisión real de Let's Encrypt (sin dominio público ni 80/443 abiertos).
+- Captcha contra Google (requiere salida a Internet).
+- Build ARM64 (host sin `binfmt_misc`).
+- Publicación en GHCR desde este host: el push lo hace el workflow de Actions y su resultado
+  se verifica aparte con `docker pull` sin credenciales.
+
+---
+
+# Ciclo anterior — 2026-12-07 (imagen 1.3.x)
+
 **Fecha:** 2026-12-07 · **Imagen:** `minivps-base:webmin13` (1.67 GB, Ubuntu 24.04 + CrowdSec + nginx 1.24 + Webmin 2.680)
 **Host:** servidor de laboratorio (Docker 29.10.1, cgroup v2, 2 vCPU / 7 GB)
 

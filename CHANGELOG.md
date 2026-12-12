@@ -2,6 +2,36 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+## [1.4.0] — 2026-12-12
+
+### Corregido (crítico — pérdida de datos y acceso SSH imposible)
+
+- **`Permission denied (publickey)` en el primer arranque, siempre.** La imagen nacía sin
+  `/root/.ssh/authorized_keys` y `first-boot.sh` no registraba ninguna clave: el README decía
+  «lo monta el compose», pero `docker-compose.bridge.yml` **no montaba** `./keys`. Añadido el
+  montaje (`./keys:/etc/minivps/keys:ro`) y la unidad `minivps-ssh-keys.service`, que importa
+  las claves con `ssh-keys-sync.sh` en **cada arranque** (idempotente, sin duplicados). Corre
+  fuera de la marca `.provisioned`, así que una clave añadida después del primer arranque
+  también se registra.
+- **Los datos se perdían al recrear el contenedor.** El compose solo declaraba
+  `crowdsec-data` y `nginx-tls`: `/root`, `/var/www`, `/srv`, `/opt`, los sitios de nginx y
+  `/var/log` vivían en la capa escribible. Medido antes del arreglo: `docker compose down` +
+  `up` borraba `authorized_keys` y los datos de usuario. Ahora se montan **raíces**
+  (`minivps-home`, `-www`, `-srv`, `-opt`, `-sites`, `-sites-enabled`, `-varlog`, `-state`) y
+  los datos por servicio en `/var/lib/<servicio>` (postgresql, mysql, redis) — `/var/lib`
+  nunca entero, porque contiene `dpkg` y `systemd`.
+- **`container_name: minivps-bridge` fijo.** Impedía dos instancias: la segunda fallaba con
+  `Conflict. The container name "/minivps-bridge" is already in use`, y con ello cualquier
+  prueba en paralelo. Retirado; el nombre lo da el proyecto de compose.
+
+### Añadido
+
+- **`scripts/acceptance-lab.sh`**: suite de aceptación reproducible (T1 arranque · T2 SSH por
+  clave + control negativo · T3 persistencia de `/root`, `/var/www`, `/srv` y
+  `sites-available` frente a `down`+`up` · T4 la clave sobrevive y no se duplica, sin
+  importar claves ajenas · T5 WAF 200 · T6 segunda instancia en paralelo). Sale 0 solo si
+  todo pasa e imprime `RESULTADO: ACEPTADO`. Sin esa línea no se declara publicado.
+
 ## [1.3.2] — 2026-12-07
 
 ### Corregido

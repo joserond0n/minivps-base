@@ -48,11 +48,16 @@ La imagen no acepta contraseña: `root` tiene la contraseña bloqueada y `sshd` 
 `publickey`. Si `authorized_keys` está vacío, el login responde exactamente
 `Permission denied (publickey)`.
 
+Para que eso no ocurra, el compose monta **`./keys:/etc/minivps/keys:ro`** y la unidad
+`minivps-ssh-keys.service` copia esas claves a `/root/.ssh/authorized_keys` en **cada
+arranque** (idempotente: no duplica, y una clave añadida después se registra igual).
+
 ```bash
 # 1) en tu PC
 ssh-keygen -t ed25519 -f ~/.ssh/minivps -C "admin@mi-pc"
 
 # 2) en el servidor, ANTES del primer arranque (lo monta el compose)
+mkdir -p keys
 printf '%s\n' "$(cat ~/.ssh/minivps.pub)" >> keys/authorized_keys
 chmod 700 keys && chmod 600 keys/authorized_keys
 
@@ -60,18 +65,29 @@ chmod 700 keys && chmod 600 keys/authorized_keys
 ssh -p 9809 root@<ip-del-servidor>
 ```
 
-Con el contenedor ya corriendo se puede añadir la clave sin recrearlo:
+Se acepta cualquiera de las dos formas dentro de `keys/`: un fichero `authorized_keys` o
+varios `*.pub`. Añadir una clave **con el contenedor corriendo** ya no exige recrearlo:
 
 ```bash
-docker exec minivps sh -c 'mkdir -p /root/.ssh && printf "%s\n" "ssh-ed25519 AAAA..." \
-  >> /root/.ssh/authorized_keys && chmod 700 /root/.ssh && chmod 600 /root/.ssh/authorized_keys \
-  && chown -R root:root /root/.ssh'
-docker exec minivps sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication)'
-# permitrootlogin without-password · passwordauthentication no
+# deja el .pub en keys/ y aplica sin reiniciar el contenedor
+docker exec <contenedor> ssh-keys-sync.sh
 ```
 
-No hace falta reiniciar: `sshd` relee `authorized_keys` en cada intento. Nunca pegues la
-clave **privada** (el fichero sin `.pub`) ni un PEM.
+> El directorio se monta **entero**, nunca el fichero suelto: un bind de
+> `./keys/authorized_keys:/root/.ssh/authorized_keys` con el fichero inexistente lo crea
+> como **directorio** y `sshd` deja de leer claves.
+
+### Persistencia de datos
+
+Los datos sobreviven a `docker compose down` + `up` (sin `-v`). Se montan **raíces**, no
+rutas sueltas, para que usuarios y proyectos futuros persistan sin editar el compose:
+`/root`, `/var/www`, `/srv`, `/opt`, `/var/log`, `/etc/nginx/sites-available`,
+`/etc/nginx/sites-enabled`, `/var/lib/minivps` y los datos de cada servicio en
+`/var/lib/<servicio>` (postgresql, mysql, redis). `/var/lib` **no** se monta entero:
+contiene `dpkg` y `systemd` y congelaría la actualización de la imagen.
+
+Verificación completa antes de publicar: `bash scripts/acceptance-lab.sh --image <imagen>`.
+Debe imprimir `RESULTADO: ACEPTADO`.
 
 ### Alternativa: entrar con contraseña de root (opt-in, no recomendado)
 
