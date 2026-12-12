@@ -1,0 +1,92 @@
+# Lección extendida — SSH
+
+Detalle de las lecciones de `AGENTS.md`. Aquí vive el **cómo diagnosticar**; en `AGENTS.md`
+queda el síntoma y la acción.
+
+## `Permission denied (publickey)`
+
+Síntoma real (2026-12-12, cliente Windows → contenedor por `-p 9809`):
+
+```
+root@10.0.1.89: Permission denied (publickey).
+```
+
+La tentación es revisar red, firewall, crowdsec o PAM. **Ninguna era la causa.** Secuencia que
+funcionó, y el tiempo que costó cada paso descartado:
+
+| Paso | Comando | Qué descartó | Coste si se hace primero |
+|---|---|---|---|
+| 1 | `ssh -vv ... \| grep -E "Offering\|accepts"` | Si el servidor acepta la clave | 10 s — **hacerlo siempre el primero** |
+| 2 | `ssh-keygen -y -f <privada>` | Passphrase / par corrupto | 2 s |
+| 3 | `ssh-keygen -lf authorized_keys` | Clave registrada correcta | 2 s |
+| 4 | `stat -c "%U:%G %a %n" /root /root/.ssh /root/.ssh/authorized_keys` | Permisos (700/600) | 2 s |
+| 5 | `sshd -T \| grep -iE "permitrootlogin\|passwordauthentication"` | Config sshd efectiva | 5 s |
+| 6 | `journalctl -u ssh \| grep -i "closed by authenticating"` | PAM vs firma | 5 s |
+
+### El indicador decisivo
+
+```
+debug1: Offering public key: <clave> ED25519 SHA256:v0gxh/...
+debug1: Server accepts key:   <clave> ED25519 SHA256:v0gxh/...
+root@host: Permission denied (publickey).
+```
+
+**`Server accepts key` + denegación = el servidor validó el par y el cliente no pudo firmar.**
+Causas posibles, en orden de frecuencia:
+
+1. **La clave privada tiene passphrase** y no hay `ssh-agent` que la custodie:
+   `ssh-keygen -y -f <privada>` responde `incorrect passphrase supplied to decrypt private key`.
+2. Cifrada + `BatchMode=yes` → no pregunta y falla en silencio (exactamente el síntoma de arriba).
+3. La privada no corresponde a la pública registrada.
+
+Si `Server accepts key` **no** aparece, el par no está en `authorized_keys` o no coincide.
+
+### Lo que NO era (y por qué se pierde tiempo)
+
+- **Permisos**: eran correctos (`700`, `700`, `600`, `root:root`).
+- **PAM**: probado con `UsePAM=no` → mismo fallo.
+- **El volumen `/root`**: probado con un usuario y home distintos → mismo fallo.
+- **CrowdSec**: `cscli decisions list` → `No active decisions`.
+- **`sshd_config`**: `permitrootlogin without-password`, `pubkeyauthentication yes`. Correcto.
+
+Se descartaron todos con comandos, no por intuición. Esa es la diferencia entre una hora y un
+minuto.
+
+### Prueba de control que aísla la clave
+
+Con una clave **nueva sin passphrase**:
+
+```
+ssh-keygen -q -t ed25519 -N '' -f /tmp/k
+# registrar /tmp/k.pub y probar
+ssh -i /tmp/k -o BatchMode=yes root@host 'whoami'   →  root  ✅
+```
+
+Si la nueva entra y la tuya no, el problema está en la clave, no en el servidor. No seguir
+mirando el servidor.
+
+## `Could not resolve hostname <alias>`
+
+`ssh` lee `~/.ssh/config` según el HOME del **passwd** (`getent passwd <user>`), no según el
+`HOME` del shell. Si difieren:
+
+```
+ssh -G lab | grep -E "^(hostname|identityfile|userknownhostsfile) "
+```
+
+Si ahí no aparece el alias, el config está en el sitio equivocado. Copiarlo al HOME del passwd.
+
+## Claves de host
+
+`ssh-keyscan` sobre un `known_hosts` compartido lo corrompe fácilmente. Mantener un fichero
+aparte (`UserKnownHostsFile`) y no tocar el global.
+
+## Registro de errores propios en esta lección
+
+- Se probó `sshd -ddd` en un puerto alterno y se interpretó su fracaso (`Missing privilege
+  separation directory: /run/sshd`) como un hallazgo del producto. **Era un artefacto de la
+  prueba** (faltaba `/run/sshd` en el contenedor de test). Antes de sacar conclusiones de un
+  sshd lanzado a mano, crear `/run/sshd` y usar ruta absoluta (`sshd re-exec requires execution
+  with an absolute path`).
+- Se declaró "el panel no responde" tras un `curl` con salida vacía cuando el comando real se
+  había cortado por `timeout`. Verificar el exit code **antes** de interpretar la salida vacía.

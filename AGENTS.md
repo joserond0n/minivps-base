@@ -7,6 +7,28 @@ Formato: `- [Síntoma] → [Causa medida] → [Acción correcta] → [Cómo se v
 
 ---
 
+## Índice de diagnóstico — "veo X, voy a Y"
+
+| Si ves esto… | Es casi siempre… | Ve a |
+|---|---|---|
+| `Permission denied (publickey)` al entrar con `-p 9809` | `authorized_keys` vacío o no montado | §1 SSH |
+| `Permission denied (publickey)` y `ssh -vv` dice `Server accepts key` | passphrase en la clave privada | §1 SSH |
+| `Conflict. The container name "/minivps-bridge" already in use` | `container_name` fijo | §3 Compose |
+| `/root`, `/var/www` o las claves desaparecen tras recrear | volumen no declarado | §2 Persistencia |
+| "Solo hice `docker restart` y sigue igual" | `restart` no prueba persistencia | §2 Persistencia |
+| `T4 se esperaba 1 clave, hay 'N'` | volúmenes huérfanos `*_minivps-home` | §4 Arneses |
+| T3 falla entero con los datos presentes | `eval` + `|| echo` en el check | §4 Arneses |
+| La suite prueba un compose con código viejo | tomó `origin/main` por `curl` | §4 Arneses |
+| T5 devuelve `000` | consultado por HTTPS sin sitio publicado | §4 Arneses |
+| Contenedor no arranca, `exit 255` | falta `--privileged` (systemd PID 1) | §3 Compose |
+| `docs/audit/INDEX.md` en `FALLA` | ejecutar `audit-index.sh` y leer la fila | §7 Auditoría |
+
+**Regla**: si resuelves un síntoma que no está aquí, **añade la fila en el mismo commit**.
+
+Convención: **máximo 3 líneas** por lección, empezando por el síntoma literal en `code`.
+
+---
+
 ## 0. Gate de publicación
 
 - **Nada se publica sin `RESULTADO: ACEPTADO`**: `bash scripts/acceptance-lab.sh --image <img>`
@@ -21,12 +43,8 @@ Formato: `- [Síntoma] → [Causa medida] → [Acción correcta] → [Cómo se v
   `authorized_keys` y el compose no montaba `keys/`. → `./keys:/etc/minivps/keys:ro` +
   `minivps-ssh-keys.service` → `ssh-keys-sync.sh` en **cada** arranque (idempotente, fuera de
   la marca `.provisioned`). → `docker exec <c> grep -c . /root/.ssh/authorized_keys` = 1.
-- **`Permission denied (publickey)` con la clave YA registrada** → la clave privada tiene
-  **passphrase** y se conecta con `BatchMode=yes`, o el par no coincide. Medido: `ssh -vv`
-  muestra `Server accepts key` y aun así deniega; `ssh-keygen -y -f <privada>` responde
-  `incorrect passphrase`. → clave sin passphrase para pruebas, o `ssh-agent`; verificar el par
-  con `ssh-keygen -y -f privada` contra el `.pub`. → conexión real `root@<host>` devuelve el
-  `whoami` esperado.
+- **`Permission denied (publickey)` con la clave YA registrada** → passphrase o par no coincidente;
+  `ssh -vv` muestra `Server accepts key`. → `ssh-keygen -y -f <priv>`. Detalle: `docs/lessons/ssh.md`.
 - **Montar el directorio `keys/`, nunca el fichero** `authorized_keys` suelto: un bind de
   fichero inexistente se crea como directorio y sshd deja de leer claves en silencio.
 - **La clave del control negativo no se deja dentro de `keys/`**: el sync la importaría y el
@@ -71,9 +89,8 @@ Formato: `- [Síntoma] → [Causa medida] → [Acción correcta] → [Cómo se v
 
 ## 5. Riesgos aceptados (no "arreglar" sin revisar SECURITY.md)
 
-- **Trivy DS-0002 (HIGH, sin `USER` no-root)** es estructural: el contenedor necesita
-  `privileged` + systemd como PID 1. Está declarado en `SECURITY.md` §1. No silenciar la regla:
-  documentarla.
+- **Trivy `DS-0002` (HIGH, sin `USER` no-root)** → estructural: exige `privileged` + systemd PID 1.
+  Declarado en `SECURITY.md` §1. No silenciar: documentar.
 
 ## 6. Bugs propios del arnés y del agente (registro obligatorio)
 
@@ -81,13 +98,9 @@ Estos defectos **los cometió el propio agente** al construir la suite y la docu
 Se registran porque el criterio de esta sección es tan exigente como el del producto: un
 arnés con bugs invalida conclusiones.
 
-- **`FALLO: T4 se esperaba 1 clave, hay '2'` en una imagen correcta** → no era un bug del
-  sync: quedaban **volúmenes huérfanos** (`*_minivps-home` con `authorized_keys` de una
-  corrida anterior) y el `docker compose down` del arnés no los borraba; `--project` distinto
-  con `container_name` de otro proyecto los reutilizaba. → limpiar SIEMPRE
-  (`docker rm -f` + `docker volume rm` del proyecto) y verificar con una corrida limpia antes
-  de declarar un defecto del producto. → **corrida limpia = `PASS=13 FAIL=0 ACEPTADO`**;
-  si no se reproduce en limpio, el defecto era del arnés o del entorno.
+- **`FALLO: T4 se esperaba 1 clave, hay '2'` en una imagen correcta** → volúmenes huérfanos
+  (`*_minivps-home` con `authorized_keys` vieja); `down` no los borra. → limpiar y repetir en
+  escenario limpio antes de acusar al producto. Detalle: `docs/lessons/arnes.md`.
 - **`check` con `eval` y `|| echo`** devolvía falsos negativos en T3 (los cuatro checks de
   persistencia fallaban con los datos presentes). → funciones explícitas (`file_has`), sin `eval`.
 - **La suite tomaba el compose de `origin/main` por `curl`** cuando el path local fallaba:
