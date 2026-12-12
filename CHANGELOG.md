@@ -2,6 +2,31 @@
 
 Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versionado semántico.
 
+**Cada entrada incluye el impacto en despliegue.** Si una versión no trae esa sección, no está
+lista para publicarse: `scripts/check-release-docs.sh` lo verifica en CI.
+
+## [1.5.0] — 2026-12-12
+
+### Añadido
+
+- **`docker-compose.coolify.yml`**: despliegue en Coolify (sin `network_mode: host`, sin
+  `container_name` fijo, con los volúmenes de persistencia). Guía completa en
+  `docs/deployment/COOLIFY.md`.
+- **Versión consultable en la imagen**: label OCI `org.opencontainers.image.version`, construido
+  desde `--build-arg IMAGE_VERSION`. `docker inspect` responde qué versión corre un despliegue
+  sin mirar el repositorio.
+- **`scripts/check-release-docs.sh`**: falla si una versión no tiene entrada de CHANGELOG, guía
+  de Coolify, compose de Coolify o la práctica registrada en `AGENTS.md`.
+
+### Impacto en despliegue
+
+| Vía | Acción |
+|---|---|
+| **Coolify** | Usar la nueva `docker-compose.coolify.yml`. Requiere `--privileged` en *Custom Docker Options* y rutas de bind absolutas para `keys`. **Primera vez que se documenta esta vía**: no hay migración, es un despliegue nuevo. |
+| **Docker / VM (modo host)** | Sin cambios de comportamiento. Reconstruir con `--build-arg IMAGE_VERSION=1.5.0` para que la imagen declare su versión. |
+| **Volúmenes** | Sin cambios de formato. Compatible con 1.4.0 y anterior. |
+| **Rollback** | Volver a `:1.4.0`. Los volúmenes no se tocan. |
+
 ## [1.4.0] — 2026-12-12
 
 ### Corregido (crítico — pérdida de datos y acceso SSH imposible)

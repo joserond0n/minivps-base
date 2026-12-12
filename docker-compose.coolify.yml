@@ -1,0 +1,99 @@
+# Mini-VPS base en Coolify — variante FUERA del modo host.
+#
+# Diferencias con docker-compose.yml:
+#   - Sin network_mode: host (Coolify gestiona red y proxy; en modo host el
+#     contenedor se pelea con el proxy de Coolify por los puertos 80/443).
+#   - Sin container_name (Coolify lo genera y chocaria).
+#   - Sin cgroup: host — medido en el lab: con cgroup private systemd arranca,
+#     nginx/crowdsec/ssh/webmin quedan activos y `systemctl restart nginx`
+#     funciona. No hace falta para operar.
+#   - UFW_ENABLE=0 (por defecto). El cortafuegos lo pone el host de Coolify:
+#     UFW dentro del contenedor escribiria el firewall del host.
+#
+# REQUISITO EN COOLIFY:
+#   1. General > Custom Docker Options:  --privileged
+#      (sin esto systemd como PID 1 sale 255 y el contenedor no arranca)
+#   2. Marcar el servicio como accesible por el proxy en el puerto 80.
+#
+# Lo que NO puede hacer este contenedor bajo Coolify:
+#   - Ser el borde en 80/443: para eso necesita network_mode: host, que Coolify
+#     no soporta. Si lo que quieres publicar es nginx con TLS propio y WAF,
+#     el proxy de Coolify (Traefik) queda delante y el WAF solo vera el trafico
+#     que Traefik le pase. Para un borde real, usar una VM propia.
+services:
+  minivps:
+    image: ${IMAGE_REF:-ghcr.io/joserond0n/minivps-base:latest}
+    restart: unless-stopped
+    privileged: true
+    stop_signal: SIGRTMIN+3
+    tmpfs:
+      - /run
+      - /run/lock
+
+    # Solo se declara el 80: el proxy de Coolify enruta aqui. Nginx escucha
+    # 80/443 dentro; el 443 propio queda sin uso tras el TLS de Coolify.
+    expose:
+      - "80"
+
+    environment:
+      # El cortafuegos lo gestiona el HOST de Coolify, nunca este contenedor:
+      # UFW aqui dentro escribe el firewall del host (riesgo real).
+      UFW_ENABLE: "0"
+      CAPTCHA_PROVIDER: ${CAPTCHA_PROVIDER:-}
+      SITE_KEY: ${SITE_KEY:-}
+      SECRET_KEY: ${SECRET_KEY:-}
+      REALIP_TRUSTED: ${REALIP_TRUSTED:-}
+      REALIP_HEADER: ${REALIP_HEADER:-X-Forwarded-For}
+      BRAND_NAME: ${BRAND_NAME:-AR Multiservices Int.}
+      # Deja SSH solo por clave (0). Para clave, monta keys con tu .pub.
+      SSH_ALLOW_PASSWORD: ${SSH_ALLOW_PASSWORD:-0}
+      SSH_ROOT_PASSWORD: ${SSH_ROOT_PASSWORD:-}
+
+    volumes:
+      # Claves SSH de entrada: se importan en CADA arranque (idempotente).
+      # En Coolify, crea el directorio en el servidor y monta la ruta ABSOLUTA;
+      # los bind relativos (./keys) resuelven contra el directorio de despliegue
+      # de Coolify, que puede cambiar entre despliegues.
+      - /data/minivps/keys:/etc/minivps/keys:ro
+
+      # Raices persistentes: sin esto se pierden /root, /srv, los sitios de
+      # nginx y las claves al recrear el contenedor (verificado).
+      - minivps-home:/root
+      - minivps-www:/var/www
+      - minivps-srv:/srv
+      - minivps-opt:/opt
+      - minivps-sites:/etc/nginx/sites-available
+      - minivps-sites-enabled:/etc/nginx/sites-enabled
+      - minivps-varlog:/var/log
+      - minivps-state:/var/lib/minivps
+
+      # Datos de CrowdSec y TLS.
+      - crowdsec-data:/var/lib/crowdsec/data
+      - nginx-tls:/etc/nginx/tls
+
+      # /var/lib por SERVICIO, nunca entero (contiene dpkg y systemd).
+      - minivps-postgresql:/var/lib/postgresql
+      - minivps-mysql:/var/lib/mysql
+      - minivps-redis:/var/lib/redis
+
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3
+
+volumes:
+  crowdsec-data:
+  nginx-tls:
+  minivps-home:
+  minivps-www:
+  minivps-srv:
+  minivps-opt:
+  minivps-sites:
+  minivps-sites-enabled:
+  minivps-varlog:
+  minivps-state:
+  minivps-postgresql:
+  minivps-mysql:
+  minivps-redis:

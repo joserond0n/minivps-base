@@ -128,3 +128,26 @@ arnés con bugs invalida conclusiones.
 - **El índice declara explícitamente lo que NO demuestra** (informe firmado, categorización de
   datos, riesgo de negocio). Prometer más cobertura de la real también es un fallo de auditoría.
 
+## 8. Cada versión de imagen alimenta su documentación
+
+**Regla dura.** Un cambio que produce una imagen nueva **no está terminado** hasta que están
+actualizados, en el mismo PR:
+
+| Documento | Qué se añade |
+|---|---|
+| `CHANGELOG.md` | Entrada `## [x.y.z] — YYYY-MM-DD` **con sección "Impacto en despliegue"** (tabla por vía: Coolify, Docker/VM, volúmenes, rollback) |
+| `README.md` | Solo si cambia el uso: nuevo comando, nueva vía de despliegue, nueva variable |
+| `docs/deployment/COOLIFY.md` | Solo si cambia el despliegue en Coolify: puertos, `--privileged`, rutas de bind, variables |
+| `docs/deployment/README.md` | Si cambia el despliegue en VM/host |
+| `AGENTS.md` | Esta sección, si aparece una práctica nueva de release |
+
+- **Verificación obligatoria**: `bash scripts/check-release-docs.sh --version x.y.z`. Falla si
+  falta cualquier pieza. Sin `RESULTADO: OK`, no hay merge que genere imagen.
+- **La versión vive en tres sitios y deben coincidir**: tag publicado, entrada de CHANGELOG y
+  label OCI de la imagen (`--build-arg IMAGE_VERSION`). Comprobar con
+  `docker inspect <img> --format '{{index .Config.Labels "org.opencontainers.image.version"}}'`.
+- **Nunca publicar `latest` como única referencia** en documentación de despliegue: los ejemplos
+  fijan versión, para que un redespliegue no cambie comportamiento sin decisión.
+- **El CHANGELOG es para quien despliega, no para quien programa.** "Qué cambia para ti" antes
+  que "qué fichero toqué". Si una entrada no permite decidir si actualizar, está mal escrita.
+

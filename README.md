@@ -276,6 +276,36 @@ Incluye `db-backup.sh` + temporizador diario (03:30) con verificación real del 
 
 Configuración y restauración: [`docs/operations/BACKUPS.md`](docs/operations/BACKUPS.md).
 
+## Desplegar en Coolify
+
+Variante del compose para plataformas PaaS: `docker-compose.coolify.yml`. **No** usa
+`network_mode: host` (Coolify gestiona red y proxy), y exige `--privileged` en
+*Custom Docker Options* o el contenedor sale con `exit 255`.
+
+```bash
+# resumen; la guía completa está en docs/deployment/COOLIFY.md
+IMAGE_REF=ghcr.io/joserond0n/minivps-base:1.4.0
+```
+
+Diferencia clave: **bajo Coolify este contenedor no es el borde**. El proxy de Coolify queda
+delante, así que el WAF solo ve el tráfico que se le reenvía. Para un borde real en 80/443 con
+TLS propio, usa el `docker-compose.yml` de modo host en una VM propia.
+
+Guía completa (requisitos, claves SSH, verificación, rollback): `docs/deployment/COOLIFY.md`.
+
+## Versiones de la imagen
+
+Cada imagen publicada lleva su versión en un label OCI, consultable sin salir del servidor:
+
+```bash
+docker inspect ghcr.io/joserond0n/minivps-base:1.4.0 \
+  --format '{{index .Config.Labels "org.opencontainers.image.version"}}'
+```
+
+**Fija la versión (`:1.4.0`), no uses `:latest`** en despliegues reales: un redespliegue con
+`latest` puede cambiar el comportamiento sin que nadie lo decida. Qué cambió en cada versión y
+su impacto en el despliegue está en `CHANGELOG.md`.
+
 ## Documentación
 
 | Documento | Contenido |

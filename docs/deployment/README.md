@@ -1,5 +1,18 @@
 # Despliegue
 
+Dos vías, según dónde vayas a desplegar:
+
+| Vía | Cuándo | Guía |
+|---|---|---|
+| **VM / host propio** (modo host) | El contenedor debe ser el borde en 80/443, con su TLS y su bloqueo por IP | este documento |
+| **Coolify u otro PaaS** | Ya hay un proxy delante; el contenedor no es el borde | [`COOLIFY.md`](COOLIFY.md) |
+
+Antes de empezar, mira la versión que vas a desplegar en `CHANGELOG.md`: cada entrada incluye
+el **impacto en despliegue** (qué cambia para ti, si hay migración y cómo volver atrás).
+
+**Fija la versión** (`IMAGE_REF=ghcr.io/joserond0n/minivps-base:1.5.0`), no uses `latest` en
+producción.
+
 ## Requisitos
 
 - Docker 24+ con Compose v2.
