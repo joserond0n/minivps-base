@@ -71,11 +71,16 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
+          # La version la declara el Dockerfile desde IMAGE_VERSION (CHANGELOG).
+          # NO se pasan labels de metadata-action al build: sobrescribia
+          # org.opencontainers.image.version con el tag y la imagen publicaba
+          # "latest" en su lugar (medido: tag 1.5.0, label 'latest').
+          flavor: |
+            latest=false
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=${{ steps.ver.outputs.version }},enable={{is_default_branch}}
             type=sha,format=short
-            type=semver,pattern={{version}}
 
       - name: Build y push
         id: build
@@ -84,7 +89,7 @@ jobs:
           context: .
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          # labels del Dockerfile (IMAGE_VERSION), no los del metadata-action.
           build-args: |
             APPSEC_MODE=inband
             IMAGE_VERSION=${{ steps.ver.outputs.version }}
