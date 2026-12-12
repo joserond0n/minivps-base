@@ -150,4 +150,11 @@ actualizados, en el mismo PR:
   fijan versión, para que un redespliegue no cambie comportamiento sin decisión.
 - **El CHANGELOG es para quien despliega, no para quien programa.** "Qué cambia para ti" antes
   que "qué fichero toqué". Si una entrada no permite decidir si actualizar, está mal escrita.
+- **`docker inspect <img>` dice `version: "latest"` aunque el tag sea `1.5.0`** → `metadata-action`
+  pasa sus propios labels al build y **sobrescriben** el `org.opencontainers.image.version` del
+  Dockerfile. → no pasar `labels: ${{ steps.meta.outputs.labels }}` al `build-push-action`; dejar
+  que el Dockerfile sea la única fuente. → tag y label coinciden
+  (`docker pull` sin credenciales + `docker inspect`). Detalle: `docs/lessons/release.md`.
+- **Verificar el label exige descargar la imagen publicada**, no la local: un build local con el
+  ARG correcto oculta el bug del CI.
 
