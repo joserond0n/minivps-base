@@ -9,6 +9,10 @@
 
 ## Antes de abrir un PR
 
+0. **Lee `AGENTS.md`.** Contiene las lecciones medidas de este repositorio: errores que ya
+   se cometieron una vez y no deben repetirse. Si descubres una nueva, **añádela ahí** en el
+   mismo PR.
+
 1. **Replicar el gate en local** (no hay CI que sustituya esto):
 
    ```bash
@@ -16,8 +20,14 @@
    docker build -t minivps-base:test .
    ```
 
-2. Probar la imagen **de verdad**: arrancarla, publicar un sitio y verificar
-   200 / 403 / 403 (normal / SQLi / XSS). Sin esa secuencia, el PR no está listo.
+2. Probar la imagen **de verdad**, con la suite de aceptación:
+
+   ```bash
+   bash scripts/acceptance-lab.sh --image minivps-base:test
+   # debe imprimir:  RESULTADO: ACEPTADO
+   ```
+
+   Sin `RESULTADO: ACEPTADO`, el PR no está listo.
 3. Si tocas el hub, actualiza `scripts/hub-manifest.txt` y reconstruye.
 4. Si tocas nginx, `nginx -t` dentro del contenedor.
 
