@@ -1,0 +1,18 @@
+[Unit]
+Description=Mini-VPS — aplica la politica SSH en cada arranque
+# Sin ConditionPathExists: minivps-first-boot.service sale en cuanto existe
+# .provisioned, asi que cambiar SSH_ALLOW_PASSWORD en un contenedor ya
+# aprovisionado no tenia efecto (medido: sshd seguia en prohibit-password).
+After=local-fs.target
+Before=ssh.service
+Wants=ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/ssh-config-apply.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

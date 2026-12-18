@@ -120,6 +120,23 @@ wait_ready() {
     return 1
 }
 
+# El healthcheck (nginx) responde antes que sshd: medido, el contenedor está
+# "healthy" en t=1 pero SSH no acepta conexiones hasta t=3 (~20-30 s). Esperar
+# solo a healthy hace que el probe SSH de T2/T4 falle de forma intermitente.
+wait_ssh() {
+    local i ip
+    for i in $(seq 1 30); do
+        ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CONTAINER" 2>/dev/null)
+        if [ -n "$ip" ] && timeout 8 ssh -i "$WORK/keys/test" -o BatchMode=yes -o ConnectTimeout=4 \
+             -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+             -p "$P_SSH" root@127.0.0.1 'true' >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 3
+    done
+    return 1
+}
+
 ssh_probe() {
     timeout 20 ssh -i "$WORK/keys/test" -o BatchMode=yes -o ConnectTimeout=8 \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
@@ -129,7 +146,7 @@ ssh_probe() {
 # ── T1: arranque ────────────────────────────────────────────────────────────
 log "T1 — arranque de $IMAGE"
 IMAGE_REF="$IMAGE" docker compose -p "$PROJECT" up -d >/dev/null 2>&1
-if wait_ready; then ok "T1 arranque, healthcheck y aprovisionamiento"; else bad "T1 no llegó a healthy/provisioned"; fi
+if wait_ready && wait_ssh; then ok "T1 arranque, healthcheck y aprovisionamiento"; else bad "T1 no llegó a healthy/provisioned"; fi
 
 # ── T2: SSH por clave ───────────────────────────────────────────────────────
 log "T2 — acceso SSH"
@@ -161,7 +178,7 @@ docker exec "$CONTAINER" sh -c 'mkdir -p /etc/nginx/sites-available && echo "# S
 
 docker compose -p "$PROJECT" down >/dev/null 2>&1
 IMAGE_REF="$IMAGE" docker compose -p "$PROJECT" up -d >/dev/null 2>&1
-if wait_ready; then ok "T3 recreación vuelve a healthy"; else bad "T3 no volvió a healthy tras recrear"; fi
+if wait_ready && wait_ssh; then ok "T3 recreación vuelve a healthy"; else bad "T3 no volvió a healthy tras recrear"; fi
 
 check "T3 /root sobrevive a la recreación" 'file_has x "DATA-MARCA-42" /root/mi-data.txt'
 check "T3 /var/www sobrevive a la recreación" 'file_has x "SITIO-42" /var/www/html/sitio.txt'
@@ -204,6 +221,51 @@ if docker run -d --name "$OTHER" --privileged --cgroupns=host \
 else
     bad "T6 no se pudo arrancar una segunda instancia"
 fi
+
+
+# ── T7: la politica SSH se re-aplica en un contenedor YA aprovisionado ───────
+# Motivo: first-boot.sh sale en cuanto existe .provisioned, asi que cambiar
+# SSH_ALLOW_PASSWORD o SSH_ROOT_PASSWORD en un contenedor ya creado no tenia
+# efecto (medido: sshd seguia en prohibit-password y el login por contrasena
+# daba Permission denied (publickey)). minivps-ssh-config.service debe
+# re-aplicar la politica en CADA arranque.
+log "T7 — politica SSH re-aplicada en contenedor ya aprovisionado"
+DEFAULT_PA=$(timeout 30 docker exec "$CONTAINER" sshd -T 2>/dev/null | awk '/^passwordauthentication/{print $2}')
+if [ "$DEFAULT_PA" = "no" ]; then
+    ok "T7 politica por defecto: passwordauthentication no"
+else
+    bad "T7 politica por defecto esperaba passwordauthentication no, hay '${DEFAULT_PA:-vacio}'"
+fi
+LISTEN=$(timeout 30 docker exec "$CONTAINER" sshd -T 2>/dev/null | grep -c "^listenaddress")
+if [ "$LISTEN" -ge 1 ]; then
+    ok "T7 sshd escucha en direccion explicita ($LISTEN listenaddress)"
+else
+    bad "T7 sshd sin listenaddress efectivo"
+fi
+if docker exec "$CONTAINER" test -f /var/lib/minivps/.provisioned; then
+    ok "T7 el contenedor estaba ya aprovisionado (.provisioned presente)"
+else
+    bad "T7 falta .provisioned: el contenedor no estaba aprovisionado"
+fi
+# timeout en los docker exec: un systemctl colgado dentro del contenedor
+# bloqueo la suite >17 minutos (medido). El test no debe quedarse esperando.
+if timeout 60 docker exec -e SSH_ALLOW_PASSWORD=1 -e SSH_ROOT_PASSWORD=lab-pass-t7 \
+     "$CONTAINER" /usr/local/bin/ssh-config-apply.sh >/dev/null 2>&1; then
+    NEW_PA=$(timeout 30 docker exec "$CONTAINER" sshd -T 2>/dev/null | awk '/^passwordauthentication/{print $2}')
+    if [ "$NEW_PA" = "yes" ]; then
+        ok "T7 ssh-config-apply.sh habilito passwordauthentication yes"
+    else
+        bad "T7 ssh-config-apply.sh no cambio passwordauthentication (sigue '${NEW_PA:-vacio}')"
+    fi
+    timeout 60 docker exec -e SSH_ALLOW_PASSWORD=1 -e SSH_ROOT_PASSWORD=lab-pass-t7 \
+         "$CONTAINER" sh -c "printf 'root:lab-pass-t7\n' | chpasswd" >/dev/null 2>&1 \
+        && ok "T7 contrasena de root aplicable" \
+        || bad "T7 no se pudo aplicar la contrasena de root"
+    timeout 60 docker exec -e SSH_ALLOW_PASSWORD=0 "$CONTAINER" /usr/local/bin/ssh-config-apply.sh >/dev/null 2>&1 || true
+else
+    bad "T7 ssh-config-apply.sh no se ejecuto en el contenedor"
+fi
+
 
 # ── Resumen ─────────────────────────────────────────────────────────────────
 echo
