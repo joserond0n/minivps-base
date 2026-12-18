@@ -5,6 +5,37 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versiona
 **Cada entrada incluye el impacto en despliegue.** Si una versión no trae esa sección, no está
 lista para publicarse: `scripts/check-release-docs.sh` lo verifica en CI.
 
+## [1.5.1] — 2026-12-18
+
+### Corregido
+
+- **`ssh-keys-sync.sh` no deduplicaba claves dentro del directorio.** Si `keys/` traía
+  `authorized_keys` y un `*.pub` con la misma clave, ambas pasaban el chequeo contra un
+  `authorized_keys` vacío y se escribían repetidas. Ahora se deduplica antes de escribir.
+- **`sshd -t` falla con "Missing privilege separation directory: /run/sshd"** dentro de un
+  `docker exec` (el tmpfs `/run` puede no tenerlo). El script lo crea antes de validar, y la
+  recarga de sshd usa `timeout`: sin él, `systemctl` dentro de un `docker exec` bloqueaba el
+  script más de 17 minutos (medido).
+- **La política SSH se aplica en cada arranque, no solo en el primero.**
+  `first-boot.sh` sale en cuanto existe `/var/lib/minivps/.provisioned`, así que cambiar
+  `SSH_ALLOW_PASSWORD` o `SSH_ROOT_PASSWORD` en un contenedor ya creado **no tenía efecto**:
+  sshd seguía en `prohibit-password` y el login daba `Permission denied (publickey)` aunque la
+  variable estuviera puesta. Nuevo `scripts/ssh-config-apply.sh` +
+  `systemd/minivps-ssh-config.service` (corre en cada arranque, como `ssh-keys-sync.sh`).
+- El drop-in garantiza `ListenAddress 0.0.0.0` y `ListenAddress ::`: acceso desde cualquier
+  dirección. La primera directiva gana en sshd y el `Include` de `sshd_config` está arriba, así
+  que este fichero manda sobre lo que se escriba después en el principal.
+
+### Impacto en despliegue
+
+| Vía | Acción |
+|---|---|
+| **Coolify** | Sin cambios. Redesplegar con la nueva versión. |
+| **Docker / VM (modo host)** | Sin cambios de comportamiento. Reconstruir con `IMAGE_VERSION=1.5.1`. |
+| **Volúmenes** | Sin cambios de formato. |
+| **Rollback** | Volver a `:1.5.0`. Volúmenes intactos. |
+| **Contenedor ya aprovisionado** | Recrear con `compose up -d --force-recreate` para que el servicio nuevo aplique la política; `restart` no basta. |
+
 ## [1.5.0] — 2026-12-12
 
 ### Añadido

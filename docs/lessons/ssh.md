@@ -90,3 +90,87 @@ aparte (`UserKnownHostsFile`) y no tocar el global.
   with an absolute path`).
 - Se declaró "el panel no responde" tras un `curl` con salida vacía cuando el comando real se
   había cortado por `timeout`. Verificar el exit code **antes** de interpretar la salida vacía.
+
+## `Permission denied (publickey)` con SSH_ALLOW_PASSWORD=1 ya puesta
+
+### Síntoma medido
+
+```
+docker compose up -d      # con SSH_ALLOW_PASSWORD=1 y SSH_ROOT_PASSWORD=...
+sshd -T | grep passwordauthentication
+passwordauthentication no          # la variable no tuvo efecto
+```
+
+El contenedor ya existía: `first-boot.sh` salió en la línea 16
+(`[ -f /var/lib/minivps/.provisioned ] && exit 0`) antes de leer la variable.
+
+### Causa
+
+Todas las variables de primer arranque (`SSH_ALLOW_PASSWORD`, `SSH_ROOT_PASSWORD`,
+`BRAND_NAME`, `UFW_*`, captcha) se congelan tras el primer arranque: el script sale si
+existe la marca.
+
+### Acción
+
+`scripts/ssh-config-apply.sh` + `systemd/minivps-ssh-config.service`, sin
+`ConditionPathExists`, `Before=ssh.service`: mismo patrón que `ssh-keys-sync.sh`.
+Idempotente: escribe el drop-in solo si el contenido cambia y reinicia sshd solo si hubo
+cambio. Si existe `/etc/minivps/.ssh-admin-managed` (lo deja `vps-admin-access`), no toca nada.
+
+En el drop-in se declaran explícitamente:
+
+```
+ListenAddress 0.0.0.0
+ListenAddress ::
+```
+
+### Verificación
+
+```
+docker exec <c> sshd -T | grep -E ^permitrootlogin
+
+## `Permission denied (publickey)` con SSH_ALLOW_PASSWORD=1 ya puesta
+
+### Sintoma medido
+
+```
+docker compose up -d      # con SSH_ALLOW_PASSWORD=1 y SSH_ROOT_PASSWORD=...
+docker exec <c> sshd -T | grep passwordauthentication
+passwordauthentication no          # la variable no tuvo efecto
+```
+
+El contenedor ya existia: `first-boot.sh` salio en la linea 16
+(`[ -f /var/lib/minivps/.provisioned ] && exit 0`) antes de leer la variable.
+
+### Causa
+
+Todas las variables de primer arranque (`SSH_ALLOW_PASSWORD`, `SSH_ROOT_PASSWORD`,
+`BRAND_NAME`, `UFW_*`, captcha) se congelan tras el primer arranque: el script sale si
+existe la marca.
+
+### Accion
+
+`scripts/ssh-config-apply.sh` + `systemd/minivps-ssh-config.service`, sin
+`ConditionPathExists`, `Before=ssh.service`: mismo patron que `ssh-keys-sync.sh`.
+Idempotente: escribe el drop-in solo si el contenido cambia y reinicia sshd solo si hubo
+cambio. Si existe `/etc/minivps/.ssh-admin-managed` (lo deja `vps-admin-access`), no toca nada.
+
+En el drop-in se declaran explicitamente:
+
+```
+ListenAddress 0.0.0.0
+ListenAddress ::
+```
+
+### Verificacion
+
+```
+docker exec <c> sshd -T | grep -E '^permitrootlogin|^passwordauthentication|^listenaddress'
+```
+
+## Por que el drop-in manda sobre sshd_config
+
+`/etc/ssh/sshd_config` empieza con `Include /etc/ssh/sshd_config.d/*.conf` (linea 12) y
+`PermitRootLogin yes` aparece despues (linea 29). sshd usa **la primera** directiva que
+lee: el fichero incluido gana. Editar el principal no cambia nada si el drop-in dice lo
+contrario.

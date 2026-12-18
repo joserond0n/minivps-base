@@ -158,3 +158,21 @@ actualizados, en el mismo PR:
 - **Verificar el label exige descargar la imagen publicada**, no la local: un build local con el
   ARG correcto oculta el bug del CI.
 
+
+- **`Permission denied (publickey)` con `SSH_ALLOW_PASSWORD=1` ya puesta** → `first-boot.sh` sale
+  en cuanto existe `/var/lib/minivps/.provisioned`, así que la variable nunca se lee en un
+  contenedor ya creado. → `ssh-config-apply.sh` + `minivps-ssh-config.service` re-aplican la
+  política en cada arranque (mismo patrón que `ssh-keys-sync.sh`). → `sshd -T` muestra
+  `passwordauthentication yes` tras recrear. Detalle: `docs/lessons/ssh.md`.
+- **`sshd_config` con `Include ...sshd_config.d/*.conf` arriba y `PermitRootLogin` abajo** → gana
+  la primera directiva, así que el drop-in manda. No editar el principal.
+
+- **`authorized_keys` con la misma clave repetida tras arrancar** → `ssh-keys-sync.sh` lee
+  `keys/authorized_keys` y `keys/*.pub`; si ambos traen la misma clave, las dos pasan el
+  chequeo contra un `authorized_keys` vacío y se escriben duplicadas. → `uniq` sobre las
+  candidatas antes de escribir. → `grep -c . /root/.ssh/authorized_keys` = 1.
+
+- **T2/T4 fallan de forma intermitente con "T4 SSH por clave roto tras recrear"** →
+  el healthcheck (nginx) responde a los ~10 s y el contenedor figura `healthy`, pero sshd
+  no acepta conexiones hasta t=3 (~20-30 s). → `wait_ssh()` tras `wait_ready` en T1 y T3:
+  sondea SSH real hasta que entra. → `PASS=18 FAIL=0`.

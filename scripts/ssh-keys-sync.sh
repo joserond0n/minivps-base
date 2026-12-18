@@ -49,6 +49,13 @@ if [ ! -s "$CAND" ]; then
     exit 0
 fi
 
+# Deduplicar DENTRO de las candidatas. El directorio puede traer la misma clave
+# dos veces: `authorized_keys` y un `*.pub` con el mismo contenido. Sin este
+# paso, las dos entradas pasan el chequeo contra /root/.ssh/authorized_keys
+# (que está vacío en el primer arranque) y se escriben duplicadas.
+# Medido: T4 de acceptance-lab.sh -> "se esperaba 1 clave, hay '2'".
+uniq "$CAND" > "${CAND}.uniq" && mv "${CAND}.uniq" "$CAND"
+
 ADDED=0
 while IFS= read -r key; do
     [ -n "$key" ] || continue
