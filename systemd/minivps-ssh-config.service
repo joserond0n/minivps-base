@@ -5,18 +5,16 @@ Description=Mini-VPS — aplica la politica SSH en cada arranque
 # aprovisionado no tenia efecto (medido: sshd seguia en prohibit-password).
 After=local-fs.target
 Before=ssh.service
-# PassEnvironment es OBLIGATORIO: systemd filtra el entorno de PID 1 y sin esta
-# linea el script recibe SSH_ALLOW_PASSWORD vacio y escribe la politica por
-# defecto (medido: SSH_ALLOW_PASSWORD=1 en el contenedor, el servicio logeo
-# 'politica actualizada (SSH_ALLOW_PASSWORD=0)' y sshd quedo en
-# passwordauthentication no). Mismo PassEnvironment que minivps-first-boot.service.
-PassEnvironment=SSH_ALLOW_PASSWORD SSH_ROOT_PASSWORD
 Wants=ssh.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/bin/ssh-config-apply.sh
+# PassEnvironment va en [Service], NO en [Unit]: en [Unit] systemd la ignora
+# (medido: systemctl show -p PassEnvironment -> vacio y el script recibia
+# SSH_ALLOW_PASSWORD vacio, escribiendo la politica por defecto).
+PassEnvironment=SSH_ALLOW_PASSWORD SSH_ROOT_PASSWORD
 StandardOutput=journal
 StandardError=journal
 

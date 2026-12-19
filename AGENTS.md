@@ -213,3 +213,10 @@ actualizados, en el mismo PR:
 - **Un `curl` de prueba de Webmin da 401 aunque el login funcione** → hay que encadenar
   la cookie de sesion (`-c jar -b jar` en los dos pasos: GET inicial y POST), o el POST
   devuelve `500 Cache issue or no cookies support`.
+
+- **`PassEnvironment=` en `[Unit]` no hace nada** → es directiva de `[Service]`;
+  en `[Unit]` systemd la ignora y el script recibe la variable vacia (medido:
+  `systemctl show -p PassEnvironment` devolvia vacio y sshd quedaba en
+  `passwordauthentication no` aunque el `.service` declarase la linea).
+  → ponerla bajo `[Service]`, como en `minivps-first-boot.service`.
+  → `systemctl show minivps-ssh-config -p PassEnvironment` debe listarlas.
