@@ -5,6 +5,25 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versiona
 **Cada entrada incluye el impacto en despliegue.** Si una versión no trae esa sección, no está
 lista para publicarse: `scripts/check-release-docs.sh` lo verifica en CI.
 
+## [1.7.4] — 2026-12-19
+
+### Añadido
+
+- **`/home` y `/mnt` persisten como volúmenes** (`minivps-home-dir`, `minivps-mnt`) en los tres
+  compose. Antes vivían en la capa escribible y se perdían al recrear el contenedor.
+  Medido: fichero escrito en `/home` y `/mnt`, `compose down` + `up`, y los dos siguen ahí.
+  Ojo: montar `/home` tapa `/home/ubuntu` de la imagen base (dotfiles `.bashrc`/`.profile`);
+  el proyecto no usa ese usuario.
+
+### Impacto en despliegue
+
+| Vía | Acción |
+|---|---|
+| **Coolify** | Sin cambios. Redesplegar; los volúmenes nuevos se crean solos. |
+| **Docker / VM (modo host)** | Reconstruir con `IMAGE_VERSION=1.7.4`; los volúmenes nuevos aparecen en el próximo `up`. |
+| **Volúmenes** | Dos nuevos: `minivps-home-dir`, `minivps-mnt`. Compatible con lo existente. |
+| **Rollback** | Volver a `:1.7.3`. Los volúmenes nuevos se quedan (no estorban). |
+
 ## [1.7.3] — 2026-12-19
 
 ### Añadido

@@ -230,3 +230,14 @@ actualizados, en el mismo PR:
 - **La suite cubre**: T1 arranque, T2 SSH + control negativo, T3 persistencia, T4 claves,
   T5 WAF, T6 instancia paralela, T7 politica SSH/PassEnvironment/Webmin, T8 puertos
   (EXPOSE, 0.0.0.0, servicio real, tras recrear).
+
+- **Con `compose down` + `up` se perdia `/etc`, `/var`, `/usr`, `/home`, `/mnt`** -> solo
+  persiste lo que esta montado como volumen. Ahora: `/root /var/www /srv /opt /home /mnt`,
+  `/var/log /var/lib/minivps`, `/etc/nginx/sites-{available,enabled}` y `/var/lib/<servicio>`.
+  -> un proyecto que guarde datos usa `/opt`, `/srv`, `/home` o `/mnt`; nunca `/etc`, `/var`, `/usr`.
+  -> `/var` y `/usr` NO se montan enteros: congelarian `dpkg`/`systemd` y la actualizacion.
+  -> `docker compose down` conserva volumenes; `docker compose down -v` LOS BORRA.
+  -> prueba: `echo x > /home/p && echo x > /mnt/p`, `down`+`up`, `cat /home/p /mnt/p`.
+- **Montar `/home` tapa `/home/ubuntu` de la imagen base** (sus `.bashrc`/`.profile`). El
+  proyecto no usa ese usuario. -> tras tocar volumenes de `/home`, verificar que `id ubuntu`
+  sigue en `/etc/passwd` y que el resto del `/home` propio respondio.
