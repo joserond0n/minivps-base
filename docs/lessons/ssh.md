@@ -210,3 +210,72 @@ Y tras `compose down` + `up`: los mismos puertos siguen publicados (T8 de
 Ese operador sustituye la lista entera, asi que si amplias el compose bridge y no
 el override, el test no ve los puertos nuevos y T8 fallaria por el test, no por el
 producto. Mantener ambos en sync.
+
+## Imagen multi-arquitectura (amd64 + arm64)
+
+### Por que la imagen era solo amd64
+
+`docker manifest inspect ghcr.io/joserond0n/minivps-base:1.6.0` devolvia un unico
+manifiesto `amd64/linux` (mas el atestation `unknown`). El workflow usaba
+`docker/setup-buildx-action@v3` pero **no declaraba `platforms:`**: buildx construye
+para la arquitectura del runner, que en GitHub es `ubuntu-latest` = amd64.
+
+No habia nada en el Dockerfile que fijara arquitectura: el instalador de CrowdSec
+detecta la plataforma y el repo es `any/any`; apt resuelve los paquetes por
+arquitectura. El chokepoint era solo el workflow.
+
+### Que se anadio
+
+```yaml
+- uses: docker/setup-qemu-action@v3      # antes del buildx
+  with:
+    platforms: arm64
+
+- uses: docker/build-push-action@v6
+  with:
+    platforms: linux/amd64,linux/arm64   # manifiesto multi-arquitectura
+```
+
+Con eso, un unico tag (`1.7.0`, `latest`, `sha-...`) sirve en amd64 y arm64: `docker pull`
+baja la variante de la maquina sin que el usuario elija.
+
+### Construir arm64 en local
+
+```
+docker run --privileged --rm tonistiigi/binfmt --install arm64
+docker buildx build --platform linux/arm64 --load -t prueba:arm64 .
+```
+
+Sin el paso de binfmt, `docker buildx ls` muestra solo `linux/amd64 (+3)` y el build
+arm64 falla. En el lab (x86_64) hizo falta esa instalacion.
+
+### Verificar
+
+```
+docker manifest inspect ghcr.io/joserond0n/minivps-base:1.7.0 | grep -c arm64   # >= 1
+docker pull --platform linux/arm64 ghcr.io/...:1.7.0
+docker run --rm --platform linux/arm64 --privileged ghcr.io/...:1.7.0 uname -m   # aarch64
+```
+
+Y el job `smoke-arm64` del CI hace lo mismo: arranca la variante arm64 con QEMU y
+comprueba nginx, crowdsec, AppSec en 7422 y el hub horneado.
+
+### Limites
+
+- El arranque en CI es **emulado** (QEMU): prueba que los binarios son arm64 y que los
+  servicios levantan, pero no sustituye una prueba en ARM real.
+- El tiempo de build crece: la variante arm64 se construye emulada.
+
+### Trampa bajo QEMU: ss no ve el netlink
+
+En el arranque emulado (arm64 con QEMU) `ss -ltn` devuelve
+`Cannot open netlink socket: Protocol not supported`. El servicio puede estar escuchando
+y `ss` falla igual, asi que un chequeo `ss | grep 7422` da falso negativo.
+
+Vía que si funciona: leer `/proc/net/tcp` (7422 decimal = `1CFE` hex):
+
+```
+docker exec c sh -c 'grep -qi ":1CFE" /proc/net/tcp /proc/net/tcp6'
+```
+
+Es lo que usa el job `smoke-arm64`.

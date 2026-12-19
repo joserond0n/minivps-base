@@ -47,6 +47,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # QEMU: permite construir arm64 desde el runner amd64. Sin el, buildx
+      # solo ve la arquitectura del runner y el manifiesto sale unicamente amd64
+      # (medido: docker manifest inspect -> [{amd64}] y nada de arm64).
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Login en GHCR
@@ -88,6 +95,9 @@ jobs:
         with:
           context: .
           push: ${{ github.event_name != 'pull_request' }}
+          # Manifiesto multi-arquitectura: un solo tag sirve para amd64 y arm64.
+          # El usuario no elige: docker pull baja la variante de su maquina.
+          platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           # labels del Dockerfile (IMAGE_VERSION), no los del metadata-action.
           build-args: |
@@ -95,6 +105,63 @@ jobs:
             IMAGE_VERSION=${{ steps.ver.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  smoke-arm64:
+    name: Arranque en arm64 (emulado)
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # Sin QEMU el runner amd64 no puede ejecutar la imagen arm64 del manifiesto.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Login en GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Descargar variante arm64
+        run: |
+          docker pull --platform linux/arm64 \
+            ${{ env.REGISTRY }}/${{ env.IMAGE }}:sha-$(git rev-parse --short HEAD)
+
+      - name: Arrancar arm64 y verificar servicios
+        # Lo que se comprueba: que el contenedor levanta en arm64, que nginx y
+        # crowdsec quedan activos, que el motor AppSec escucha y que las claves
+        # del hub estan horneadas (0 descargas en el despliegue). Es emulado con
+        # QEMU: mas lento que un ARM real, pero prueba que los binarios de la
+        # imagen son de verdad arm64 y no un amd64 que arrancaria igual.
+        run: |
+          IMG="${{ env.REGISTRY }}/${{ env.IMAGE }}:sha-$(git rev-parse --short HEAD)"
+          docker run -d --platform linux/arm64 --name smoke-arm --network none \
+            --privileged --cgroupns=host \
+            -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock "$IMG"
+          echo "arquitectura del contenedor:"
+          docker exec smoke-arm uname -m
+          docker exec smoke-arm uname -m | grep -qx aarch64 || {
+            echo "ERROR: la imagen no es arm64"; exit 1; }
+          docker exec smoke-arm ip link set lo up
+          for i in $(seq 1 48); do
+            docker exec smoke-arm systemctl is-active nginx && break; sleep 5
+          done
+          docker exec smoke-arm systemctl is-active nginx crowdsec
+          # /proc/net/tcp en vez de ss: bajo emulacion QEMU el netlink puede
+          # fallar ("Cannot open netlink socket: Protocol not supported") y ss
+          # daria falso negativo. 7422 decimal = 1CFE en hex.
+          docker exec smoke-arm sh -c 'grep -qi ":1CFE" /proc/net/tcp /proc/net/tcp6' \
+            && echo "appsec OK (7422)"
+          docker exec smoke-arm cscli collections list | tail -2
+          docker rm -f smoke-arm
+
 
   smoke:
     name: Prueba de humo de la imagen

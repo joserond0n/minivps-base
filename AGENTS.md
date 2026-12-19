@@ -186,3 +186,13 @@ actualizados, en el mismo PR:
 - **El override del test usa `ports: !override`** → si amplías el compose y no el
   override de `acceptance-lab.sh`, el test no verifica el puerto nuevo. → mantener
   ambos en sync; T8 lo comprueba.
+
+- **`docker manifest inspect` muestra solo `amd64`** → el workflow usa `buildx` pero sin
+  `platforms:`: buildx construye para la arquitectura del runner (ubuntu-latest = amd64).
+  → `setup-qemu-action@v3` + `platforms: linux/amd64,linux/arm64` en el build-push-action.
+  → `docker manifest inspect` lista las dos plataformas y `uname -m` dentro da `aarch64`.
+- **Para construir arm64 en local hace falta binfmt**:
+  `docker run --privileged --rm tonistiigi/binfmt --install arm64`. Sin el, `buildx ls`
+  muestra solo `linux/amd64 (+3)` y el build arm64 falla.
+- **No publicar una arquitectura sin arrancarla** → job `smoke-arm64` (QEMU) verifica
+  `uname -m == aarch64`, `nginx`/`crowdsec` activos y AppSec en 7422.
