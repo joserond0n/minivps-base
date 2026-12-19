@@ -21,6 +21,27 @@ services:
       - "443:443"
       - "9809:22"              # SSH del contenedor en el 9809 del host (igual que el resto de servidores)
       - "10000:10000"          # Webmin (HTTPS propio); ver SECURITY.md §7
+      # Puertos reservados para proyectos futuros. Publicados en 0.0.0.0 y :: igual
+      # que los demas: un servicio que escuche en 127.0.0.1:<puerto> dentro del
+      # contenedor queda alcanzable desde fuera sin tocar el compose otra vez.
+      # Estan declarados en la IMAGEN (EXPOSE) y aqui: sobreviven a reintentar y
+      # a recomponer, y no dependen de que el puerto se abra a mano.
+      - "9700:9700"
+      - "9701:9701"
+      - "9702:9702"
+      - "9800:9800"
+      - "9801:9801"
+      - "9900:9900"
+      - "9901:9901"
+      - "8702:8702"
+      - "8072:8072"
+      - "8076:8076"
+      - "8078:8078"
+      - "8079:8079"
+      - "8080:8080"
+      - "8081:8081"
+      - "8773:8773"
+      - "8872:8872"
       # Todos se publican en 0.0.0.0 (y ::): accesibles desde cualquier origen.
       # Si necesitas restringir, hazlo en el cortafuegos del HOST, no aquí.
       # Rangos si de verdad necesitas muchos puertos (cada rango es una regla DNAT):

@@ -159,6 +159,10 @@ RUN if [ "$FREEZE" = "1" ]; then \
 
 # ── 8. Metadatos / salud ────────────────────────────────────────────────────
 EXPOSE 80 443 22 10000
+# Puertos reservados para proyectos futuros (mismo bloque que docker-compose.bridge.yml).
+# Van en la imagen para que un despliegue los herede sin depender de la configuracion
+# del host: `docker inspect` declara el rango y un servicio puede escuchar en ellos.
+EXPOSE 9700 9701 9702 9800 9801 9900 9901 8702 8072 8076 8078 8079 8080 8081 8773 8872
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
     CMD curl -fsS -o /dev/null http://127.0.0.1/nginx-health || exit 1
 
