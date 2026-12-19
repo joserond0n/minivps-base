@@ -273,11 +273,19 @@ log "T7 — politica SSH re-aplicada en contenedor ya aprovisionado"
 # entorno de PID 1 y el script recibe la variable vacia y escribe la politica
 # por defecto (medido: SSH_ALLOW_PASSWORD=1 en el contenedor, sshd quedaba en
 # passwordauthentication no). Se comprueba en el propio .service del contenedor.
+# Y debe estar en la seccion [Service]: en [Unit] systemd la ignora (medido).
 if docker exec "$CONTAINER" grep -q 'PassEnvironment=.*SSH_ALLOW_PASSWORD' \
      /etc/systemd/system/minivps-ssh-config.service 2>/dev/null; then
     ok "T7 el .service declara PassEnvironment (systemd pasa la variable)"
 else
     bad "T7 el .service NO declara PassEnvironment: el script no vera SSH_ALLOW_PASSWORD"
+fi
+# systemctl show debe confirmarlo: en [Unit] devolveria vacio.
+if docker exec "$CONTAINER" systemctl show minivps-ssh-config -p PassEnvironment 2>/dev/null \
+     | grep -q 'SSH_ALLOW_PASSWORD'; then
+    ok "T7 systemd confirma PassEnvironment efectivo para el servicio"
+else
+    bad "T7 PassEnvironment no llega al servicio (¿esta en [Unit] en vez de [Service]?)"
 fi
 DEFAULT_PA=$(timeout 30 docker exec "$CONTAINER" sshd -T 2>/dev/null | awk '/^passwordauthentication/{print $2}')
 if [ "$DEFAULT_PA" = "no" ]; then

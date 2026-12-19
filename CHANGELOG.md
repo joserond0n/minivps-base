@@ -5,6 +5,26 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versiona
 **Cada entrada incluye el impacto en despliegue.** Si una versión no trae esa sección, no está
 lista para publicarse: `scripts/check-release-docs.sh` lo verifica en CI.
 
+## [1.7.2] — 2026-12-19
+
+### Corregido
+
+- **`PassEnvironment=` estaba en `[Unit]` en vez de `[Service]`.** systemd ignora esta
+  directiva fuera de `[Service]`, así que el script seguía recibiendo
+  `SSH_ALLOW_PASSWORD` vacío y escribía la política por defecto. Medido:
+  `systemctl show minivps-ssh-config -p PassEnvironment` devolvía vacío.
+  Ahora está en `[Service]`, como en `minivps-first-boot.service`, y T7 de
+  `acceptance-lab.sh` comprueba que `systemctl show` lo vea.
+
+### Impacto en despliegue
+
+| Vía | Acción |
+|---|---|
+| **Coolify** | Sin cambios. Redesplegar con la nueva versión. |
+| **Docker / VM (modo host)** | Reconstruir con `IMAGE_VERSION=1.7.2`. |
+| **Volúmenes** | Sin cambios de formato. |
+| **Rollback** | Volver a `:1.7.1` (el bug vuelve). |
+
 ## [1.7.1] — 2026-12-19
 
 ### Corregido
