@@ -220,3 +220,13 @@ actualizados, en el mismo PR:
   `passwordauthentication no` aunque el `.service` declarase la linea).
   → ponerla bajo `[Service]`, como en `minivps-first-boot.service`.
   → `systemctl show minivps-ssh-config -p PassEnvironment` debe listarlas.
+
+- **Los bugs se encontraban a mano despues de publicar** → los bloqueos de 1.7.0/1.7.1
+  (PassEnvironment en [Unit], Webmin con el placeholder `x`, puertos fijos chocando,
+  volumenes viejos) los detecte en el lab, no en el CI. → job `acceptance` en
+  `.github/workflows/build.yml`, que necesita `gate` y del que depende `build`:
+  construye la imagen y corre `scripts/acceptance-lab.sh` completa ANTES de publicar.
+  Si falla, no hay imagen. → el PR muestra "Aceptacion (suite completa)" en verde.
+- **La suite cubre**: T1 arranque, T2 SSH + control negativo, T3 persistencia, T4 claves,
+  T5 WAF, T6 instancia paralela, T7 politica SSH/PassEnvironment/Webmin, T8 puertos
+  (EXPOSE, 0.0.0.0, servicio real, tras recrear).
