@@ -37,9 +37,42 @@ jobs:
           chmod +x scripts/check-release-docs.sh
           ./scripts/check-release-docs.sh --version "$(grep -m1 -oE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | tr -d '#[] ')"
 
+  acceptance:
+    name: Aceptacion (suite completa antes de publicar)
+    needs: gate
+    runs-on: ubuntu-latest
+    # Sin esto, los bugs que encuentra la suite solo aparecen despues de publicar:
+    # PassEnvironment en [Unit] (ignorado por systemd), Webmin con el placeholder
+    # x, puertos fijos chocando... todo se detecto a mano en el lab.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Construir imagen local (amd64)
+        run: |
+          chmod +x scripts/*.sh
+          V=$(grep -m1 -oE '^## \[[0-9]+\.[0-9]+\.[0-9]+\]' CHANGELOG.md | tr -d '#[] ')
+          docker build --build-arg IMAGE_VERSION="$V" --build-arg APPSEC_MODE=inband \
+            -t minivps-base:ci .
+
+      - name: Suite de aceptacion
+        # T1 arranque  T2 SSH + control negativo  T3 persistencia  T4 claves
+        # T5 WAF  T6 instancia paralela  T7 politica SSH/PassEnvironment/Webmin
+        # T8 puertos de proyecto (EXPOSE, 0.0.0.0, servicio real, tras recrear)
+        run: |
+          bash scripts/acceptance-lab.sh \
+            --image minivps-base:ci \
+            --project mvcig \
+            --ports 59901 59911 59921 59931
+
+      - name: Limpieza
+        if: always()
+        run: |
+          docker rm -f mvcig-vps >/dev/null 2>&1 || true
+          docker compose -p mvcig down -v >/dev/null 2>&1 || true
+
   build:
     name: Construir y publicar
-    needs: gate
+    needs: [gate, acceptance]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -5,6 +5,25 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versiona
 **Cada entrada incluye el impacto en despliegue.** Si una versión no trae esa sección, no está
 lista para publicarse: `scripts/check-release-docs.sh` lo verifica en CI.
 
+## [1.7.3] — 2026-12-19
+
+### Añadido
+
+- **El CI ejecuta la suite de aceptación antes de publicar la imagen.** Nuevo job
+  `acceptance`, del que depende `build`: construye la imagen local y corre
+  `scripts/acceptance-lab.sh` completa (T1–T8). Si falla, no se publica nada.
+  Motivo: los bloqueos de 1.7.0/1.7.1 (PassEnvironment en `[Unit]`, Webmin con el
+  placeholder `x`, puertos fijos chocando, volúmenes viejos) se detectaron a mano en el lab.
+
+### Impacto en despliegue
+
+| Vía | Acción |
+|---|---|
+| **Coolify** | Sin cambios. Redesplegar con la nueva versión. |
+| **Docker / VM (modo host)** | Reconstruir con `IMAGE_VERSION=1.7.3`. |
+| **Volúmenes** | Sin cambios de formato. |
+| **Rollback** | Volver a `:1.7.2`. |
+
 ## [1.7.2] — 2026-12-19
 
 ### Corregido
