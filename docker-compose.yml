@@ -48,6 +48,13 @@ services:
       - minivps-www:/var/www
       - minivps-srv:/srv
       - minivps-opt:/opt
+      # /home y /mnt tambien persisten (medido: sin volumen se perdian al
+      # recrear; con volumen los ficheros sobreviven a down + up).
+      # OJO: montar /home tapa /home/ubuntu de la imagen base (dotfiles
+      # .bashrc/.profile). El proyecto no usa ese usuario; si lo necesitas,
+      # vive en /root o crea otro bajo /home.
+      - minivps-home-dir:/home
+      - minivps-mnt:/mnt
       - minivps-sites:/etc/nginx/sites-available
       - minivps-sites-enabled:/etc/nginx/sites-enabled
       - minivps-varlog:/var/log
@@ -79,6 +86,8 @@ volumes:
   minivps-www:
   minivps-srv:
   minivps-opt:
+  minivps-home-dir:
+  minivps-mnt:
   minivps-sites:
   minivps-sites-enabled:
   minivps-varlog:

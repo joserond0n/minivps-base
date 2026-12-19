@@ -81,10 +81,30 @@ docker exec <contenedor> ssh-keys-sync.sh
 
 Los datos sobreviven a `docker compose down` + `up` (sin `-v`). Se montan **raíces**, no
 rutas sueltas, para que usuarios y proyectos futuros persistan sin editar el compose:
-`/root`, `/var/www`, `/srv`, `/opt`, `/var/log`, `/etc/nginx/sites-available`,
-`/etc/nginx/sites-enabled`, `/var/lib/minivps` y los datos de cada servicio en
-`/var/lib/<servicio>` (postgresql, mysql, redis). `/var/lib` **no** se monta entero:
-contiene `dpkg` y `systemd` y congelaría la actualización de la imagen.
+
+    /root  /var/www  /srv  /opt  /home  /mnt
+    /var/log  /var/lib/minivps
+    /etc/nginx/sites-available  /etc/nginx/sites-enabled
+    /var/lib/<servicio>   (postgresql, mysql, redis, crowdsec/data)
+
+`/var/lib` **no** se monta entero: contiene `dpkg` y `systemd` y congelaría la
+actualización de la imagen. Tampoco `/usr`.
+
+**No persisten** (viven en la capa escribible): el resto de `/etc`, `/var` y `/usr`.
+Si un proyecto necesita guardar algo, que use `/opt`, `/srv`, `/home` o `/mnt`.
+
+⚠️ Montar `/home` tapa `/home/ubuntu` de la imagen base (sus `.bashrc`/`.profile`).
+El proyecto no usa ese usuario; si lo necesitas, vive en `/root`.
+
+Comprobar en 5 segundos:
+
+```bash
+docker exec <c> sh -c 'echo x > /home/p && echo x > /mnt/p'
+docker compose down && docker compose up -d && sleep 60
+docker exec <c> cat /home/p /mnt/p     # siguen ahi
+```
+
+`docker compose down` conserva los volúmenes; `docker compose down -v` **los borra**.
 
 Verificación completa antes de publicar: `bash scripts/acceptance-lab.sh --image <imagen>`.
 Debe imprimir `RESULTADO: ACEPTADO`.
