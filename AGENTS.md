@@ -196,3 +196,20 @@ actualizados, en el mismo PR:
   muestra solo `linux/amd64 (+3)` y el build arm64 falla.
 - **No publicar una arquitectura sin arrancarla** → job `smoke-arm64` (QEMU) verifica
   `uname -m == aarch64`, `nginx`/`crowdsec` activos y AppSec en 7422.
+
+- **Un servicio systemd no ve las variables del contenedor** → systemd filtra el entorno
+  de PID 1; sin `PassEnvironment=` el script recibe la variable vacia y aplica la politica
+  por defecto (medido: `SSH_ALLOW_PASSWORD=1` en el contenedor, el servicio logeo
+  `SSH_ALLOW_PASSWORD=0` y sshd quedo en `passwordauthentication no`).
+  → declarar `PassEnvironment=` en el `.service`, igual que `minivps-first-boot.service`.
+  → `systemctl show-environment` solo muestra LANG/PATH: no asumir herencia.
+
+- **Webmin rechaza el login con la contrasena correcta de root** → con `passwd_mode=0` Webmin
+  lee `/etc/webmin/miniserv.users` y NO `/etc/shadow`; nace con el placeholder `root:x:0`
+  (hash de 1 caracter). → fijarla con `/usr/share/webmin/changepass.pl /etc/webmin root <pw>`
+  en `first-boot.sh` y en `ssh-config-apply.sh` (cada arranque).
+  → `awk -F: '{print length($2)}' /etc/webmin/miniserv.users` > 1 y login POST 302 +
+  `GET /` con cookie -> `<title>Webmin</title>`.
+- **Un `curl` de prueba de Webmin da 401 aunque el login funcione** → hay que encadenar
+  la cookie de sesion (`-c jar -b jar` en los dos pasos: GET inicial y POST), o el POST
+  devuelve `500 Cache issue or no cookies support`.

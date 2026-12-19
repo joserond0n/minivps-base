@@ -87,6 +87,16 @@ if [ -n "${SSH_ROOT_PASSWORD:-}" ]; then
     fi
     [ "${SSH_ALLOW_PASSWORD:-0}" = "1" ] || \
         log "AVISO: hay SSH_ROOT_PASSWORD pero SSH_ALLOW_PASSWORD != 1: la contrasena no servira para entrar"
+    # Webmin usa su propio fichero (/etc/webmin/miniserv.users, passwd_mode=0),
+    # no /etc/shadow. Nace con el placeholder "root:x:0" (hash de 1 caracter), asi
+    # que el login de Webmin falla siempre hasta que se fija aqui. Medido: el
+    # hash pasa de 1 a 73 caracteres y el POST de login devuelve 302.
+    if [ -x /usr/share/webmin/changepass.pl ] && \
+       /usr/share/webmin/changepass.pl /etc/webmin root "$SSH_ROOT_PASSWORD" >/dev/null 2>&1; then
+        log "Webmin: contrasena de root aplicada"
+    else
+        log "AVISO: no se pudo fijar la contrasena de Webmin"
+    fi
 elif [ "${SSH_ALLOW_PASSWORD:-0}" = "1" ]; then
     log "AVISO: SSH_ALLOW_PASSWORD=1 sin SSH_ROOT_PASSWORD: root sigue sin contrasena utilizable"
 fi

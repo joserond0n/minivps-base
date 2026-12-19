@@ -279,3 +279,77 @@ docker exec c sh -c 'grep -qi ":1CFE" /proc/net/tcp /proc/net/tcp6'
 ```
 
 Es lo que usa el job `smoke-arm64`.
+
+## systemd no pasa las variables del contenedor a los servicios
+
+### Sintoma medido
+
+`SSH_ALLOW_PASSWORD=1` estaba en el contenedor (`docker exec c echo $SSH_ALLOW_PASSWORD` -> `1`)
+pero el servicio de politica SSH escribia la politica por defecto:
+
+```
+journalctl -u minivps-ssh-config.service
+[ssh-config] politica actualizada (SSH_ALLOW_PASSWORD=0)
+```
+
+y `sshd -T` quedaba en `passwordauthentication no`.
+
+### Causa
+
+systemd **filtra** el entorno de PID 1: un `.service` solo recibe las variables
+declaradas en `PassEnvironment=`. `systemctl show-environment` apenas muestra
+`LANG` y `PATH`, que es la prueba de que no hay herencia implicita.
+
+`minivps-first-boot.service` ya declaraba `PassEnvironment=` con todas las variables;
+`minivps-ssh-config.service` no lo hizo.
+
+### Accion
+
+```
+[Unit]
+PassEnvironment=SSH_ALLOW_PASSWORD SSH_ROOT_PASSWORD
+```
+
+En `systemd/minivps-ssh-config.service`. Y T7 de `acceptance-lab.sh` comprueba
+que el `.service` del contenedor lo declara.
+
+### Verificacion
+
+```
+docker exec c grep PassEnvironment /etc/systemd/system/minivps-ssh-config.service
+docker exec c sshd -T | grep passwordauthentication     # yes con SSH_ALLOW_PASSWORD=1
+```
+
+## Bouncer de CrowdSec con credenciales obsoletas tras recrear
+
+### Sintoma medido
+
+`crowdsec.service` moria con
+`FATAL crowdsec init: ... API error: ent: machine not found`, y el firewall-bouncer
+con `API error: access forbidden`. La config del bouncer y
+`/etc/crowdsec/local_api_credentials.yaml` traian logins/keys de una instancia
+anterior: el volumen `crowdsec-data` se conserva pero la base se regenera.
+
+### Causa
+
+`first-boot.sh` registra maquina y bouncers una sola vez (detras de `.provisioned`).
+Al recrear el contenedor con un volumen de otra version, las credenciales guardadas
+no coinciden con lo que hay en la base.
+
+### Accion
+
+```
+cscli machines delete <login_viejo>
+cscli machines add <login> --password <pw> --force -f /etc/crowdsec/local_api_credentials.yaml
+cscli bouncers delete <nombre_viejo>
+cscli bouncers add <nombre> -o raw      # y escribir la key en la config del bouncer
+systemctl restart crowdsec crowdsec-firewall-bouncer
+```
+
+### Verificacion
+
+```
+docker exec c systemctl is-active nginx crowdsec crowdsec-firewall-bouncer   # active x3
+docker exec c cscli bouncers list        # validos, con ultimo pull
+docker exec c sh -c 'grep -qi ":1CFE" /proc/net/tcp'   # AppSec 7422
+```
