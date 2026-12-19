@@ -276,22 +276,139 @@ Incluye `db-backup.sh` + temporizador diario (03:30) con verificación real del 
 
 Configuración y restauración: [`docs/operations/BACKUPS.md`](docs/operations/BACKUPS.md).
 
-## Desplegar en Coolify
+## Desplegar: las tres vías
 
-Variante del compose para plataformas PaaS: `docker-compose.coolify.yml`. **No** usa
-`network_mode: host` (Coolify gestiona red y proxy), y exige `--privileged` en
-*Custom Docker Options* o el contenedor sale con `exit 255`.
+Misma imagen (`ghcr.io/joserond0n/minivps-base:<version>`), tres formas de ponerla en marcha.
+**Fija la versión** (no uses `latest` en producción): en las tres, `IMAGE_REF` la selecciona.
+
+| Vía | Cuándo | Compose |
+|---|---|---|
+| **A — Coolify (PaaS)** | Ya hay un proxy delante; el contenedor no es el borde | `docker-compose.coolify.yml` |
+| **B — Compose local (VM propia)** | El contenedor es el borde: 80/443 con TLS y bloqueo por IP | `docker-compose.yml` (modo host) |
+| **C — Manual (una orden)** | Prueba, rescate, un solo contenedor sin compose | `docker run` |
+
+En las tres, los 16 puertos de proyecto (`9700 9701 9702 9800 9801 9900 9901 8702 8072 8076
+8078 8079 8080 8081 8773 8872`) quedan en `0.0.0.0` y `::` — lo que pide `--privileged`
+y lo que la imagen declara en `EXPOSE`.
+
+---
+
+### A — Coolify
+
+1. En el panel: *New Resource* → *Docker Compose* → pega `docker-compose.coolify.yml`.
+2. `IMAGE_REF=ghcr.io/joserond0n/minivps-base:<version>` en el bloque de variables.
+3. En *Custom Docker Options*: `--privileged` (sin él, systemd como PID 1 sale con `exit 255`).
+4. Novedades: el domino apunta al **puerto 80** del contenedor (`expose: ["80"]`; el compose
+   ya lo declara). Rutas de bind **absolutas** para `keys` (`./keys` no resuelve igual en Coolify).
 
 ```bash
-# resumen; la guía completa está en docs/deployment/COOLIFY.md
-IMAGE_REF=ghcr.io/joserond0n/minivps-base:1.4.0
+# verificar (en el servidor de Coolify)
+docker ps --filter name=<nombre>-minivps --format '{{.Names}} {{.Status}}'   # healthy
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1/nginx-health     # 200
+docker inspect <id> --format '{{index .Config.Labels "org.opencontainers.image.version"}}'
 ```
 
-Diferencia clave: **bajo Coolify este contenedor no es el borde**. El proxy de Coolify queda
-delante, así que el WAF solo ve el tráfico que se le reenvía. Para un borde real en 80/443 con
-TLS propio, usa el `docker-compose.yml` de modo host en una VM propia.
+Guía completa (requisitos, claves SSH, rollback, problemas conocidos): `docs/deployment/COOLIFY.md`.
 
-Guía completa (requisitos, claves SSH, verificación, rollback): `docs/deployment/COOLIFY.md`.
+---
+
+### B — Compose local (modo host, VM propia)
+
+```bash
+mkdir -p /opt/minivps/keys && cd /opt/minivps
+cp /ruta/al/repo/docker-compose.yml .            # o docker-compose.bridge.yml para pruebas aisladas
+cat > .env <<'ENV'
+IMAGE_REF=ghcr.io/joserond0n/minivps-base:<version>
+UFW_ADMIN_IP=<tu-ip-de-administracion>
+BRAND_NAME=AR Multiservices Int.
+ENV
+ssh-keygen -t ed25519 -N '' -f keys/admin -C admin@mi-pc   # tu clave de acceso
+docker compose up -d
+docker compose ps                                    # → healthy
+docker compose logs --tail=50
+```
+
+⚠️ `network_mode: host` + `UFW_ENABLE=1` (por defecto) escribe el **cortafuegos del HOST**.
+Fija `UFW_ADMIN_IP` **antes** de levantar o te quedas fuera. Para un lab/host compartido, usa
+`docker-compose.bridge.yml` (`UFW_ENABLE=0`, publica puertos uno a uno).
+
+```bash
+# manejo
+docker compose restart            # reinicia (conserva volumenes)
+docker compose down               # para y borra el contenedor (volumenes se quedan)
+docker compose down -v            # ⚠️ borra tambien los volumenes (datos y crowdsec.db)
+docker compose up -d --force-recreate   # recrea con la imagen/version actual del .env
+```
+
+---
+
+### C — Manual (`docker run`)
+
+```bash
+docker run -d --name minivps --privileged --cgroupns=host \
+  --tmpfs /run --tmpfs /run/lock \
+  -p 22:22 -p 80:80 -p 443:443 -p 10000:10000 \
+  -p 9700:9700 -p 9701:9701 -p 9702:9702 -p 9800:9800 -p 9801:9801 \
+  -p 9900:9900 -p 9901:9901 -p 8702:8702 -p 8072:8072 -p 8076:8076 \
+  -p 8078:8078 -p 8079:8079 -p 8080:8080 -p 8081:8081 -p 8773:8773 -p 8872:8872 \
+  -v /opt/minivps/keys:/etc/minivps/keys:ro \
+  -e SSH_ALLOW_PASSWORD=0 -e BRAND_NAME='AR Multiservices Int.' \
+  ghcr.io/joserond0n/minivps-base:<version>
+```
+
+`--privileged` es obligatorio (systemd como PID 1). Sin `-p` publicado, el puerto queda solo
+dentro; con `-p p:p` se publica en `0.0.0.0`.
+
+```bash
+# manejo
+docker exec -it minivps systemctl status nginx
+docker exec minivps journalctl -u crowdsec --no-pager -n 50
+docker restart minivps
+docker rm -f minivps           # eliminar
+```
+
+---
+
+### Verificar siempre (las tres vías)
+
+```bash
+# 1) health + version que corre
+docker inspect <c> --format '{{.State.Health.Status}}'                        # healthy
+docker inspect <c> --format '{{index .Config.Labels "org.opencontainers.image.version"}}'  # 1.x.y
+
+# 2) servicios dentro
+docker exec <c> systemctl is-active nginx crowdsec crowdsec-firewall-bouncer webmin   # active x4
+docker exec <c> sh -c 'grep -qi ":1CFE" /proc/net/tcp /proc/net/tcp6'         # AppSec 7422
+
+# 3) puertos en 0.0.0.0: los 4 de siempre + los 16 de proyecto
+docker port <c> | grep -c ' -> 0.0.0.0:'                                      # 20
+docker port <c> | grep -E ':(9700|8080|8872)'                                  # presentes
+
+# 4) un puerto de proyecto FUNCIONA de verdad (servicio real, 200)
+docker exec -d <c> sh -c 'python3 -m http.server 9700 --directory /tmp'
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9700/               # 200
+docker exec <c> pkill -f http.server
+
+# 5) SSH completo (dos direcciones + solo clave si SSH_ALLOW_PASSWORD=0)
+docker exec <c> sshd -T | grep -E '^permitrootlogin|^passwordauthentication|^listenaddress'
+```
+
+Si **cualquiera** de estos da distinto, no es un problema de configuración: mira
+`docker inspect -f '{{.State.ExitCode}}' <c>` (255 = falta `--privileged`) y
+`docker logs <c>` / `docker exec <c> journalctl -b --no-pager | tail -100`.
+
+---
+
+### Notas de puertos
+
+- La imagen declara los 20 puertos en `EXPOSE` (`docker inspect ... ExposedPorts`). El compose
+  los publica en `0.0.0.0` y `::`. Si usas `-p 9700:9700` a mano, publicas solo ese.
+- En el host **no pueden chocar**: si otro contenedor ya usa 9700, el arranque falla con
+  `Bind for 0.0.0.0:9700 failed: port is already allocated`. Mira `ss -ltn | grep 9700`.
+- UFW dentro del contenedor (modo host) abre los 16 desde `ufw-setup.sh` en cada arranque;
+  si faltan, `docker exec <c> ufw status | grep 'proyecto futuro'`.
+
+
 
 ## Versiones de la imagen
 
@@ -302,14 +419,14 @@ Graviton, Raspberry Pi 4/5, Apple Silicon). `docker pull` baja la variante de la
 sin que tengas que elegir:
 
 ```bash
-docker pull ghcr.io/joserond0n/minivps-base:1.7.0
+docker pull ghcr.io/joserond0n/minivps-base:1.7.3
 # en un x86_64 baja amd64; en un ARM baja arm64
 ```
 
 Para forzar una variante concreta (p. ej. al construir o en una prueba):
 
 ```bash
-docker pull --platform linux/arm64 ghcr.io/joserond0n/minivps-base:1.7.0
+docker pull --platform linux/arm64 ghcr.io/joserond0n/minivps-base:1.7.3
 docker run --rm --platform linux/arm64 <imagen> uname -m    # aarch64
 ```
 
@@ -323,11 +440,11 @@ consulta el CHANGELOG para el detalle de la versión.
 Cada imagen publicada lleva su versión en un label OCI, consultable sin salir del servidor:
 
 ```bash
-docker inspect ghcr.io/joserond0n/minivps-base:1.4.0 \
+docker inspect ghcr.io/joserond0n/minivps-base:1.7.3 \
   --format '{{index .Config.Labels "org.opencontainers.image.version"}}'
 ```
 
-**Fija la versión (`:1.4.0`), no uses `:latest`** en despliegues reales: un redespliegue con
+**Fija la versión (`:1.7.3`), no uses `:latest`** en despliegues reales: un redespliegue con
 `latest` puede cambiar el comportamiento sin que nadie lo decida. Qué cambió en cada versión y
 su impacto en el despliegue está en `CHANGELOG.md`.
 
