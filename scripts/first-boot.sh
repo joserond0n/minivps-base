@@ -144,6 +144,16 @@ if [ -n "${SSH_ROOT_PASSWORD:-}" ]; then
     else
         log "AVISO: SSH_ROOT_PASSWORD no se pudo aplicar (¿caracteres no válidos?)"
     fi
+    # Webmin NO usa /etc/shadow: con passwd_mode=0 lee su propio fichero
+    # /etc/webmin/miniserv.users, que nace con el placeholder "root:x:0" (hash de
+    # 1 caracter). Sin este paso el login de Webmin siempre falla. Medido: tras
+    # changepass.pl el hash pasa de 1 a 73 caracteres y el POST da 302.
+    if [ -x /usr/share/webmin/changepass.pl ] && \
+       /usr/share/webmin/changepass.pl /etc/webmin root "$SSH_ROOT_PASSWORD" >/dev/null 2>&1; then
+        log "Webmin: contraseña de root aplicada"
+    else
+        log "AVISO: no se pudo fijar la contraseña de Webmin (¿webmin instalado?)"
+    fi
     [ "${SSH_ALLOW_PASSWORD:-0}" = "1" ] || \
         log "AVISO: hay SSH_ROOT_PASSWORD pero SSH_ALLOW_PASSWORD != 1: la contraseña no servirá para entrar"
 elif [ "${SSH_ALLOW_PASSWORD:-0}" = "1" ]; then

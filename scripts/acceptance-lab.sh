@@ -53,14 +53,29 @@ file_has() { docker exec "$CONTAINER" grep -qx "$2" "$3" >/dev/null 2>&1; }
 
 cleanup() {
     if [ "$KEEP" = "0" ]; then
-        ( cd "$WORK" 2>/dev/null && docker compose -p "$PROJECT" down >/dev/null 2>&1 )
+        # down -v: los volumenes incluyen crowdsec-data con su base. Si se
+        # conservan entre corridas, el arranque siguiente encuentra credenciales
+        # de la anterior y crowdsec muere con "API error: ent: machine not
+        # found" (medido: T3-T8 fallando con el contenedor sin arrancar).
+        ( cd "$WORK" 2>/dev/null && docker compose -p "$PROJECT" down -v >/dev/null 2>&1 )
         docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+        docker volume ls -q | grep -E "^${PROJECT}_" | xargs -r docker volume rm >/dev/null 2>&1 || true
         rm -rf "$WORK"
     else
         log "restos conservados en $WORK (proyecto $PROJECT)"
     fi
 }
 trap cleanup EXIT
+
+# ── Estado limpio al empezar ────────────────────────────────────────────────
+# Una corrida anterior con el mismo --project deja volumenes (crowdsec.db con
+# sus credenciales, etc.). Reutilizarlos hace que crowdsec no arranque y que
+# T3-T8 fallen sin que la imagen tenga la culpa. Se limpia antes de medir.
+existing=$(docker volume ls -q | grep -E "^${PROJECT}_" || true)
+if [ -n "$existing" ]; then
+    log "limpiando volumenes de una corrida anterior del proyecto $PROJECT"
+    printf '%s\n' "$existing" | xargs -r docker volume rm >/dev/null 2>&1 || true
+fi
 
 # ── Escenario ───────────────────────────────────────────────────────────────
 # El compose se resuelve ANTES de cambiar de directorio: con `cd "$WORK"` hecho
@@ -94,38 +109,44 @@ mkdir -p keys
 ssh-keygen -q -t ed25519 -N '' -f "$WORK/keys/test" <<<y >/dev/null 2>&1
 cp "$WORK/keys/test.pub" "$WORK/keys/authorized_keys"
 
-cat > docker-compose.override.yml <<YAML
-services:
-  minivps:
-    container_name: !override ${CONTAINER}
-    ports: !override
-      - "${P_HTTP}:80"
-      - "${P_HTTPS}:443"
-      - "${P_SSH}:22"
-      - "${P_WEBMIN}:10000"
-      # Mismos puertos de proyecto que docker-compose.bridge.yml: el override usa
-      # !override y sin ellos el test no verifica el comportamiento real.
-      - "9700:9700"
-      - "9701:9701"
-      - "9702:9702"
-      - "9800:9800"
-      - "9801:9801"
-      - "9900:9900"
-      - "9901:9901"
-      - "8702:8702"
-      - "8072:8072"
-      - "8076:8076"
-      - "8078:8078"
-      - "8079:8079"
-      - "8080:8080"
-      - "8081:8081"
-      - "8773:8773"
-      - "8872:8872"
-    volumes:
-      - ./keys:/etc/minivps/keys:ro
-    environment:
-      SSH_ALLOW_PASSWORD: "0"
-YAML
+# Puertos de proyecto: en el lab puede haber un despliegue real ocupandolos.
+# Medido: "Bind for 0.0.0.0:9809 failed: port is already allocated" y los 16
+# nuevos con el mismo error -> el contenedor de prueba no arranca y T3-T8
+# caen en cascada. Un puerto ocupado NO se publica en el contenedor de prueba:
+# se verifica por EXPOSE (que si debe estar) y por el despliegue que lo ocupa.
+FUTURE_PORTS="9700 9701 9702 9800 9801 9900 9901 8702 8072 8076 8078 8079 8080 8081 8773 8872"
+FUTURE_PORTS_FREE=""
+FUTURE_PORTS_BUSY=""
+for p in $FUTURE_PORTS; do
+    if ss -ltn 2>/dev/null | grep -qE "[:.]${p}[[:space:]]"; then
+        FUTURE_PORTS_BUSY="$FUTURE_PORTS_BUSY $p"
+    else
+        FUTURE_PORTS_FREE="$FUTURE_PORTS_FREE $p"
+    fi
+done
+if [ -n "$FUTURE_PORTS_BUSY" ]; then
+    log "T8: puertos ocupados en el host (no se publican en la prueba):$FUTURE_PORTS_BUSY"
+fi
+
+# Override compuesto con printf: los 4 puertos parametrizados + los de proyecto
+# que esten libres. Sin puertos fijos delante de otro despliegue.
+{
+    printf 'services:\n'
+    printf '  minivps:\n'
+    printf '    container_name: !override %s\n' "$CONTAINER"
+    printf '    ports: !override\n'
+    printf '      - "%s:80"\n' "$P_HTTP"
+    printf '      - "%s:443"\n' "$P_HTTPS"
+    printf '      - "%s:22"\n' "$P_SSH"
+    printf '      - "%s:10000"\n' "$P_WEBMIN"
+    for p in $FUTURE_PORTS_FREE; do
+        printf '      - "%s:%s"\n' "$p" "$p"
+    done
+    printf '    volumes:\n'
+    printf '      - ./keys:/etc/minivps/keys:ro\n'
+    printf '    environment:\n'
+    printf '      SSH_ALLOW_PASSWORD: "0"\n'
+} > docker-compose.override.yml
 
 wait_ready() {
     local i st prov
@@ -248,6 +269,16 @@ fi
 # daba Permission denied (publickey)). minivps-ssh-config.service debe
 # re-aplicar la politica en CADA arranque.
 log "T7 — politica SSH re-aplicada en contenedor ya aprovisionado"
+# El servicio systemd debe declarar PassEnvironment: sin el, systemd filtra el
+# entorno de PID 1 y el script recibe la variable vacia y escribe la politica
+# por defecto (medido: SSH_ALLOW_PASSWORD=1 en el contenedor, sshd quedaba en
+# passwordauthentication no). Se comprueba en el propio .service del contenedor.
+if docker exec "$CONTAINER" grep -q 'PassEnvironment=.*SSH_ALLOW_PASSWORD' \
+     /etc/systemd/system/minivps-ssh-config.service 2>/dev/null; then
+    ok "T7 el .service declara PassEnvironment (systemd pasa la variable)"
+else
+    bad "T7 el .service NO declara PassEnvironment: el script no vera SSH_ALLOW_PASSWORD"
+fi
 DEFAULT_PA=$(timeout 30 docker exec "$CONTAINER" sshd -T 2>/dev/null | awk '/^passwordauthentication/{print $2}')
 if [ "$DEFAULT_PA" = "no" ]; then
     ok "T7 politica por defecto: passwordauthentication no"
@@ -308,7 +339,8 @@ fi
 # 2) El compose los publica en 0.0.0.0 (no solo en loopback ni en una IP fija).
 PUB=$(docker port "$CONTAINER" 2>/dev/null)
 PUB_BAD=""
-for p in $FUTURE_PORTS; do
+# Solo los que se publicaron (los ocupados por otro despliegue quedaron fuera).
+for p in $FUTURE_PORTS_FREE; do
     # docker port -> "<p>/tcp -> 0.0.0.0:<hostport>" ; aqui hostport == p
     if printf '%s\n' "$PUB" | grep -qE "^${p}/tcp -> 0\.0\.0\.0:${p}\$"; then
         :
@@ -323,14 +355,21 @@ else
 fi
 
 # 3) Un servicio real escuchando dentro queda alcanzable desde fuera.
-#    python -m http.server en 9800, y se pide por 127.0.0.1:9800.
-docker exec -d "$CONTAINER" sh -c 'cd /tmp && (python3 -m http.server 9800 >/dev/null 2>&1 &) || true'
-sleep 3
-CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:9800/" || echo 000)
-if [ "$CODE" = "200" ]; then
-    ok "T8 servicio escuchando en 9800 es alcanzable desde fuera (200)"
+#    Se usa un puerto de proyecto que este LIBRE en el host: si el despliegue
+#    real ocupa el 9800, el curl a 127.0.0.1:9800 iria a ese contenedor y no al
+#    de prueba (medido: code 000 con 9800 y 8080 ocupados).
+TEST_PORT=$(printf '%s\n' $FUTURE_PORTS_FREE | head -1)
+if [ -n "$TEST_PORT" ]; then
+    docker exec -d "$CONTAINER" sh -c "cd /tmp && (python3 -m http.server $TEST_PORT >/dev/null 2>&1 &) || true"
+    sleep 3
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:$TEST_PORT/" || echo 000)
+    if [ "$CODE" = "200" ]; then
+        ok "T8 servicio escuchando en $TEST_PORT es alcanzable desde fuera (200)"
+    else
+        bad "T8 el puerto $TEST_PORT no responde (code $CODE)"
+    fi
 else
-    bad "T8 el puerto 9800 no responde (code $CODE)"
+    ok "T8 sin puertos de proyecto libres en el host: se omite el servicio de prueba"
 fi
 
 # 4) Persistencia: tras recrear el contenedor los puertos siguen publicados
@@ -341,7 +380,7 @@ docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
 if wait_ready && wait_ssh; then
     PUB2=$(docker port "$CONTAINER" 2>/dev/null)
     BAD2=""
-    for p in $FUTURE_PORTS; do
+    for p in $FUTURE_PORTS_FREE; do
         printf '%s\n' "$PUB2" | grep -qE "^${p}/tcp -> 0\.0\.0\.0:${p}\$" || BAD2="$BAD2 $p"
     done
     if [ -z "$BAD2" ]; then
@@ -349,13 +388,18 @@ if wait_ready && wait_ssh; then
     else
         bad "T8 tras recrear faltan por publicar:$BAD2"
     fi
-    docker exec -d "$CONTAINER" sh -c 'cd /tmp && (python3 -m http.server 8080 >/dev/null 2>&1 &) || true'
-    sleep 3
-    CODE2=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:8080/" || echo 000)
-    if [ "$CODE2" = "200" ]; then
-        ok "T8 servicio en 8080 alcanzable tras recrear (200)"
+    TEST_PORT2=$(printf '%s\n' $FUTURE_PORTS_FREE | tail -1)
+    if [ -n "$TEST_PORT2" ]; then
+        docker exec -d "$CONTAINER" sh -c "cd /tmp && (python3 -m http.server $TEST_PORT2 >/dev/null 2>&1 &) || true"
+        sleep 3
+        CODE2=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:$TEST_PORT2/" || echo 000)
+        if [ "$CODE2" = "200" ]; then
+            ok "T8 servicio en $TEST_PORT2 alcanzable tras recrear (200)"
+        else
+            bad "T8 el puerto $TEST_PORT2 no responde tras recrear (code $CODE2)"
+        fi
     else
-        bad "T8 el puerto 8080 no responde tras recrear (code $CODE2)"
+        ok "T8 sin puertos libres: se omite el servicio tras recrear"
     fi
 else
     bad "T8 el contenedor no volvió a estar listo tras recrear"

@@ -5,6 +5,35 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versiona
 **Cada entrada incluye el impacto en despliegue.** Si una versión no trae esa sección, no está
 lista para publicarse: `scripts/check-release-docs.sh` lo verifica en CI.
 
+## [1.7.1] — 2026-12-19
+
+### Corregido
+
+- **Webmin no aceptaba el login con la contraseña de root.** Con `passwd_mode=0` Webmin lee
+  su propio fichero `/etc/webmin/miniserv.users`, que nace con el placeholder `root:x:0`
+  (hash de 1 carácter). Nadie podía entrar aunque `SSH_ROOT_PASSWORD` estuviera puesta.
+  Ahora se fija con `/usr/share/webmin/changepass.pl` en `first-boot.sh` (primer arranque)
+  y en `ssh-config-apply.sh` (cada arranque, para contenedores ya aprovisionados).
+  Medido: hash de 1 → 73 caracteres; login POST 302 + `GET /` con cookie → `<title>Webmin</title>`.
+
+- **El servicio de política SSH no recibía las variables del contenedor.**
+  `minivps-ssh-config.service` no declaraba `PassEnvironment=`: systemd filtra el
+  entorno de PID 1, así que el script veía `SSH_ALLOW_PASSWORD` vacío y escribía la
+  política por defecto. Medido: `SSH_ALLOW_PASSWORD=1` en el contenedor, el servicio
+  logueó `politica actualizada (SSH_ALLOW_PASSWORD=0)` y sshd quedó en
+  `passwordauthentication no`. Se añade `PassEnvironment=SSH_ALLOW_PASSWORD SSH_ROOT_PASSWORD`,
+  igual que `minivps-first-boot.service`.
+- T7 de `acceptance-lab.sh` comprueba ahora que el `.service` declara ese `PassEnvironment`.
+
+### Impacto en despliegue
+
+| Vía | Acción |
+|---|---|
+| **Coolify** | Sin cambios. Redesplegar con la nueva versión. |
+| **Docker / VM (modo host)** | Sin cambios. Reconstruir con `IMAGE_VERSION=1.7.1`. |
+| **Volúmenes** | Sin cambios de formato. |
+| **Rollback** | Volver a `:1.7.0` (el bug de PassEnvironment vuelve). |
+
 ## [1.7.0] — 2026-12-19
 
 ### Añadido
