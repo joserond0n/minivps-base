@@ -5,6 +5,27 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versiona
 **Cada entrada incluye el impacto en despliegue.** Si una versión no trae esa sección, no está
 lista para publicarse: `scripts/check-release-docs.sh` lo verifica en CI.
 
+## [1.7.0] — 2026-12-19
+
+### Añadido
+
+- **Imagen multi-arquitectura `linux/amd64` + `linux/arm64`.** Un solo tag sirve en
+  servidores x86_64 y ARM (Ampere, Graviton, Raspberry Pi 4/5, Apple Silicon): `docker pull`
+  baja la variante de la máquina sin que el usuario elija.
+- **Job `smoke-arm64` en CI**: descarga la variante arm64, la arranca con QEMU y comprueba
+  `uname -m == aarch64`, `nginx` y `crowdsec` activos, AppSec escuchando en 7422 y el hub
+  horneado. Publicar arm64 sin arrancarla habría sido declarar algo no verificado.
+
+### Impacto en despliegue
+
+| Vía | Acción |
+|---|---|
+| **Coolify** | Sin cambios: `IMAGE_REF=ghcr.io/joserond0n/minivps-base:1.7.0`. En un host ARM baja arm64 solo. |
+| **Docker / VM (modo host)** | Igual que antes. `docker manifest inspect` muestra ahora dos plataformas. |
+| **ARM (arm64)** | Funciona desde esta versión. En versiones anteriores el pull falla con `no matching manifest for linux/arm64`. |
+| **Volúmenes** | Sin cambios de formato. |
+| **Rollback** | Volver a `:1.6.0` (solo amd64). |
+
 ## [1.6.0] — 2026-12-18
 
 ### Añadido

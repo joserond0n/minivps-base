@@ -295,6 +295,31 @@ Guía completa (requisitos, claves SSH, verificación, rollback): `docs/deployme
 
 ## Versiones de la imagen
 
+### Arquitecturas
+
+La imagen es **multi-arquitectura**: `linux/amd64` (x86_64) y `linux/arm64` (Ampere,
+Graviton, Raspberry Pi 4/5, Apple Silicon). `docker pull` baja la variante de la máquina
+sin que tengas que elegir:
+
+```bash
+docker pull ghcr.io/joserond0n/minivps-base:1.7.0
+# en un x86_64 baja amd64; en un ARM baja arm64
+```
+
+Para forzar una variante concreta (p. ej. al construir o en una prueba):
+
+```bash
+docker pull --platform linux/arm64 ghcr.io/joserond0n/minivps-base:1.7.0
+docker run --rm --platform linux/arm64 <imagen> uname -m    # aarch64
+```
+
+Comprobar qué plataformas trae un tag: `docker manifest inspect <imagen> | grep arm64`.
+
+Nota: las versiones **anteriores a 1.7.0 son solo amd64**; en ARM el pull falla con
+`no matching manifest for linux/arm64`. Si vienes de esa situación, actualiza a 1.7.0 o
+consulta el CHANGELOG para el detalle de la versión.
+
+
 Cada imagen publicada lleva su versión en un label OCI, consultable sin salir del servidor:
 
 ```bash
