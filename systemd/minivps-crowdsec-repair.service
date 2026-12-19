@@ -1,0 +1,18 @@
+[Unit]
+Description=Mini-VPS — repara credenciales de CrowdSec tras recrear el contenedor
+# Se ejecuta en cada arranque, DESPUES de crowdsec: necesita el LAPI/base para
+# verificar la credencial. Si crowdsec murio con "ent: machine not found",
+# re-registra la maquina de local_api_credentials.yaml y lo reinicia.
+After=crowdsec.service
+Wants=crowdsec.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/crowdsec-repair.sh
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target
