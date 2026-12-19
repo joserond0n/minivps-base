@@ -5,6 +5,27 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versiona
 **Cada entrada incluye el impacto en despliegue.** Si una versión no trae esa sección, no está
 lista para publicarse: `scripts/check-release-docs.sh` lo verifica en CI.
 
+## [1.7.5] — 2026-12-19
+
+### Corregido
+
+- **CrowdSec moría al recrear el contenedor: `ent: machine not found`.** Con el volumen
+  `crowdsec-data` persistente, la credencial de `/etc/crowdsec/local_api_credentials.yaml`
+  apunta a una máquina que ya no existe en la base; el bouncer muere después con
+  `access forbidden`. Nuevo `scripts/crowdsec-repair.sh` + `systemd/minivps-crowdsec-repair.service`:
+  comprueba el LAPI en cada arranque y, si no responde, re-registra la máquina con su
+  password y reinicia crowdsec. Idempotente.
+- **T7b nuevo en la suite**: crowdsec activo, LAPI responde y AppSec en 7422 tras recrear.
+
+### Impacto en despliegue
+
+| Vía | Acción |
+|---|---|
+| **Coolify** | Sin cambios. Redesplegar con la nueva versión. |
+| **Docker / VM (modo host)** | Reconstruir con `IMAGE_VERSION=1.7.5`. |
+| **Volúmenes** | Sin cambios. `crowdsec-data` se conserva. |
+| **Rollback** | Volver a `:1.7.4` (el bug de `machine not found` vuelve). |
+
 ## [1.7.4] — 2026-12-19
 
 ### Añadido

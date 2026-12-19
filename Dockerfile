@@ -117,10 +117,12 @@ COPY scripts/vps-admin-access /usr/local/bin/vps-admin-access
 COPY scripts/first-boot.sh   /usr/local/bin/first-boot.sh
 COPY scripts/ssh-keys-sync.sh /usr/local/bin/ssh-keys-sync.sh
 COPY scripts/ssh-config-apply.sh /usr/local/bin/ssh-config-apply.sh
+COPY scripts/crowdsec-repair.sh /usr/local/bin/crowdsec-repair.sh
 COPY scripts/ufw-setup.sh    /usr/local/bin/ufw-setup.sh
 COPY systemd/minivps-first-boot.service /etc/systemd/system/minivps-first-boot.service
 COPY systemd/minivps-ssh-keys.service   /etc/systemd/system/minivps-ssh-keys.service
 COPY systemd/minivps-ssh-config.service /etc/systemd/system/minivps-ssh-config.service
+COPY systemd/minivps-crowdsec-repair.service /etc/systemd/system/minivps-crowdsec-repair.service
 COPY systemd/minivps-ufw.service        /etc/systemd/system/minivps-ufw.service
 COPY systemd/minivps-db-backup.service  /etc/systemd/system/minivps-db-backup.service
 COPY systemd/minivps-db-backup.timer    /etc/systemd/system/minivps-db-backup.timer
@@ -142,7 +144,7 @@ RUN mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/tls 
  && mv -f /usr/bin/systemctl.real /usr/bin/systemctl \
  && rm -f /usr/sbin/policy-rc.d \
  && systemctl mask unattended-upgrades.service apt-daily.service apt-daily-upgrade.service \
- && systemctl enable crowdsec crowdsec-firewall-bouncer nginx ssh webmin minivps-first-boot.service minivps-ssh-keys.service minivps-ssh-config.service minivps-ufw.service \
+ && systemctl enable crowdsec crowdsec-firewall-bouncer nginx ssh webmin minivps-first-boot.service minivps-ssh-keys.service minivps-ssh-config.service minivps-crowdsec-repair.service minivps-ufw.service \
  && systemctl enable minivps-db-backup.timer
 
 # ── 7. Congelar y adelgazar ────────────────────────────────────────────────

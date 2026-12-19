@@ -241,3 +241,14 @@ actualizados, en el mismo PR:
 - **Montar `/home` tapa `/home/ubuntu` de la imagen base** (sus `.bashrc`/`.profile`). El
   proyecto no usa ese usuario. -> tras tocar volumenes de `/home`, verificar que `id ubuntu`
   sigue en `/etc/passwd` y que el resto del `/home` propio respondio.
+
+- **`crowdsec` muere con `FATAL ... API error: ent: machine not found` tras recrear** -> el
+  volumen `crowdsec-data` se conserva y `/etc/crowdsec/local_api_credentials.yaml` apunta a
+  una maquina que ya no existe en la base; el bouncer muere despues con `access forbidden`.
+  -> `crowdsec-repair.sh` (corre en cada arranque, After=crowdsec): si `cscli lapi status`
+  falla, borra y re-registra la maquina con su password y reinicia crowdsec.
+  -> `docker exec <c> cscli lapi status` OK y `systemctl is-active crowdsec` = active.
+- **No basta con `cscli machines add` sin `--force -f <cred>`** -> sin el flag, cscli se
+  niega ("credentials file already exists") y crea otra credencial. Con `--force -f` escribe
+  la misma que ya usa el agente.
+- **T7b comprueba esto tras recrear**: crowdsec active, LAPI responde, AppSec 7422.

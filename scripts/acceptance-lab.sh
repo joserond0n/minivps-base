@@ -329,6 +329,28 @@ fi
 # El compose bridge publica estos puertos y la imagen los declara en EXPOSE. Un
 # servicio que escuche dentro debe quedar alcanzable desde fuera, y eso debe
 # seguir siendo cierto tras recrear el contenedor (no solo en el primer arranque).
+# T7b: tras recrear, crowdsec debe seguir arriba. Con el volumen crowdsec-data
+# persistente, la credencial de local_api_credentials.yaml puede apuntar a una
+# maquina que ya no existe en la base: crowdsec muere con
+# "ent: machine not found" y el bouncer con "access forbidden" (medido).
+# minivps-crowdsec-repair.service lo repara en cada arranque.
+log "T7b — crowdsec sigue arriba tras la recreación"
+if docker exec "$CONTAINER" systemctl is-active crowdsec >/dev/null 2>&1; then
+    ok "T7b crowdsec activo tras recrear"
+else
+    bad "T7b crowdsec NO activo tras recrear (¿ent: machine not found?)"
+fi
+if docker exec "$CONTAINER" cscli lapi status >/dev/null 2>&1; then
+    ok "T7b el LAPI responde (credenciales válidas)"
+else
+    bad "T7b el LAPI de crowdsec no responde"
+fi
+if docker exec "$CONTAINER" sh -c 'grep -qi ":1CFE" /proc/net/tcp /proc/net/tcp6'; then
+    ok "T7b AppSec escucha en 7422"
+else
+    bad "T7b AppSec no está escuchando en 7422"
+fi
+
 log "T8 — puertos de proyectos (0.0.0.0 y persistentes)"
 FUTURE_PORTS="9700 9701 9702 9800 9801 9900 9901 8702 8072 8076 8078 8079 8080 8081 8773 8872"
 
