@@ -103,6 +103,24 @@ services:
       - "${P_HTTPS}:443"
       - "${P_SSH}:22"
       - "${P_WEBMIN}:10000"
+      # Mismos puertos de proyecto que docker-compose.bridge.yml: el override usa
+      # !override y sin ellos el test no verifica el comportamiento real.
+      - "9700:9700"
+      - "9701:9701"
+      - "9702:9702"
+      - "9800:9800"
+      - "9801:9801"
+      - "9900:9900"
+      - "9901:9901"
+      - "8702:8702"
+      - "8072:8072"
+      - "8076:8076"
+      - "8078:8078"
+      - "8079:8079"
+      - "8080:8080"
+      - "8081:8081"
+      - "8773:8773"
+      - "8872:8872"
     volumes:
       - ./keys:/etc/minivps/keys:ro
     environment:
@@ -266,6 +284,82 @@ else
     bad "T7 ssh-config-apply.sh no se ejecuto en el contenedor"
 fi
 
+
+
+# ── T8: puertos de proyectos futuros, en 0.0.0.0 y persistentes ───────────────
+# El compose bridge publica estos puertos y la imagen los declara en EXPOSE. Un
+# servicio que escuche dentro debe quedar alcanzable desde fuera, y eso debe
+# seguir siendo cierto tras recrear el contenedor (no solo en el primer arranque).
+log "T8 — puertos de proyectos (0.0.0.0 y persistentes)"
+FUTURE_PORTS="9700 9701 9702 9800 9801 9900 9901 8702 8072 8076 8078 8079 8080 8081 8773 8872"
+
+# 1) La imagen los declara en EXPOSE (lo demuestra docker inspect).
+EXP=$(docker inspect -f '{{range $k, $v := .Config.ExposedPorts}}{{$k}} {{end}}' "$IMAGE" 2>/dev/null)
+MISSING_EXP=""
+for p in $FUTURE_PORTS; do
+    case " $EXP " in *" $p/tcp "*|*" $p "*) ;; *) MISSING_EXP="$MISSING_EXP $p" ;; esac
+done
+if [ -z "$MISSING_EXP" ]; then
+    ok "T8 la imagen declara los 16 puertos en EXPOSE"
+else
+    bad "T8 la imagen no declara en EXPOSE:$MISSING_EXP"
+fi
+
+# 2) El compose los publica en 0.0.0.0 (no solo en loopback ni en una IP fija).
+PUB=$(docker port "$CONTAINER" 2>/dev/null)
+PUB_BAD=""
+for p in $FUTURE_PORTS; do
+    # docker port -> "<p>/tcp -> 0.0.0.0:<hostport>" ; aqui hostport == p
+    if printf '%s\n' "$PUB" | grep -qE "^${p}/tcp -> 0\.0\.0\.0:${p}\$"; then
+        :
+    else
+        PUB_BAD="$PUB_BAD $p"
+    fi
+done
+if [ -z "$PUB_BAD" ]; then
+    ok "T8 los 16 puertos se publican en 0.0.0.0"
+else
+    bad "T8 no se publican en 0.0.0.0:$PUB_BAD"
+fi
+
+# 3) Un servicio real escuchando dentro queda alcanzable desde fuera.
+#    python -m http.server en 9800, y se pide por 127.0.0.1:9800.
+docker exec -d "$CONTAINER" sh -c 'cd /tmp && (python3 -m http.server 9800 >/dev/null 2>&1 &) || true'
+sleep 3
+CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:9800/" || echo 000)
+if [ "$CODE" = "200" ]; then
+    ok "T8 servicio escuchando en 9800 es alcanzable desde fuera (200)"
+else
+    bad "T8 el puerto 9800 no responde (code $CODE)"
+fi
+
+# 4) Persistencia: tras recrear el contenedor los puertos siguen publicados
+#    y un servicio nuevo sigue siendo alcanzable.
+( cd "$WORK" 2>/dev/null && docker compose -p "$PROJECT" down >/dev/null 2>&1 )
+docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+( cd "$WORK" 2>/dev/null && docker compose -p "$PROJECT" up -d >/dev/null 2>&1 )
+if wait_ready && wait_ssh; then
+    PUB2=$(docker port "$CONTAINER" 2>/dev/null)
+    BAD2=""
+    for p in $FUTURE_PORTS; do
+        printf '%s\n' "$PUB2" | grep -qE "^${p}/tcp -> 0\.0\.0\.0:${p}\$" || BAD2="$BAD2 $p"
+    done
+    if [ -z "$BAD2" ]; then
+        ok "T8 los 16 puertos siguen publicados en 0.0.0.0 tras recrear"
+    else
+        bad "T8 tras recrear faltan por publicar:$BAD2"
+    fi
+    docker exec -d "$CONTAINER" sh -c 'cd /tmp && (python3 -m http.server 8080 >/dev/null 2>&1 &) || true'
+    sleep 3
+    CODE2=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "http://127.0.0.1:8080/" || echo 000)
+    if [ "$CODE2" = "200" ]; then
+        ok "T8 servicio en 8080 alcanzable tras recrear (200)"
+    else
+        bad "T8 el puerto 8080 no responde tras recrear (code $CODE2)"
+    fi
+else
+    bad "T8 el contenedor no volvió a estar listo tras recrear"
+fi
 
 # ── Resumen ─────────────────────────────────────────────────────────────────
 echo

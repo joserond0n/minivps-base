@@ -5,6 +5,31 @@ Formato: [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) · Versiona
 **Cada entrada incluye el impacto en despliegue.** Si una versión no trae esa sección, no está
 lista para publicarse: `scripts/check-release-docs.sh` lo verifica en CI.
 
+## [1.6.0] — 2026-12-18
+
+### Añadido
+
+- **16 puertos reservados para proyectos futuros**, abiertos en `0.0.0.0` y `::` igual que
+  los demás: `9700 9701 9702 9800 9801 9900 9901 8702 8072 8076 8078 8079 8080 8081 8773 8872`.
+
+### Corregido
+
+- Antes había que declarar cada puerto nuevo en tres sitios a mano
+  (`docker-compose.bridge.yml`, `EXPOSE`, `UFW_EXTRA_PORTS`). Ahora el conjunto está
+  declarado en la **imagen** (`EXPOSE`), en el **compose bridge** y en **ufw-setup.sh**
+  (`PROJECT_PORTS`), así que un despliegue nuevo los hereda sin tocar configuración y
+  sobreviven a recrear el contenedor.
+
+### Impacto en despliegue
+
+| Vía | Acción |
+|---|---|
+| **Coolify** | Sin cambios. Redesplegar con la nueva versión. |
+| **Docker / VM (modo host)** | `ufw-setup.sh` abre los 16 puertos en el host en cada arranque. Reconstruir con `IMAGE_VERSION=1.6.0`. |
+| **Compose bridge** | El `docker-compose.bridge.yml` ya los publica; con `compose up -d --force-recreate` quedan activos. |
+| **Volúmenes** | Sin cambios de formato. |
+| **Rollback** | Volver a `:1.5.1`. Los puertos no son datos: no hay migración. |
+
 ## [1.5.1] — 2026-12-18
 
 ### Corregido

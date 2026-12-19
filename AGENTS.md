@@ -176,3 +176,13 @@ actualizados, en el mismo PR:
   el healthcheck (nginx) responde a los ~10 s y el contenedor figura `healthy`, pero sshd
   no acepta conexiones hasta t=3 (~20-30 s). → `wait_ssh()` tras `wait_ready` en T1 y T3:
   sondea SSH real hasta que entra. → `PASS=18 FAIL=0`.
+
+- **Un puerto nuevo no se abre en un solo sitio** → hay que declararlo en tres:
+  `EXPOSE` (Dockerfile), `docker-compose.bridge.yml` (`ports:`), y `ufw-setup.sh`
+  (`PROJECT_PORTS`, o `UFW_EXTRA_PORTS` si es de un solo despliegue). Si falta uno,
+  el servicio escucha pero es inalcanzable, o se pierde al recrear. → los 16 puertos
+  de proyecto (`9700 9701 9702 9800 9801 9900 9901 8702 8072 8076 8078 8079 8080
+  8081 8773 8872`) están en los tres. → `docker port <c>` y `curl` al puerto.
+- **El override del test usa `ports: !override`** → si amplías el compose y no el
+  override de `acceptance-lab.sh`, el test no verifica el puerto nuevo. → mantener
+  ambos en sync; T8 lo comprueba.

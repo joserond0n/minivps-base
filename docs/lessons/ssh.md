@@ -174,3 +174,39 @@ docker exec <c> sshd -T | grep -E '^permitrootlogin|^passwordauthentication|^lis
 `PermitRootLogin yes` aparece despues (linea 29). sshd usa **la primera** directiva que
 lee: el fichero incluido gana. Editar el principal no cambia nada si el drop-in dice lo
 contrario.
+
+## Puertos de proyecto: se declaran en tres sitios
+
+Un puerto nuevo no basta con abrirlo en un solo lugar. La imagen `minivps-base`
+necesita las tres declaraciones para que un servicio escuche y sea alcanzable
+desde fuera, sobreviva a recrear el contenedor y no dependa de una variable que
+alguien tenga que recordar.
+
+| Sitio | Que aporta | Si falta |
+|---|---|---|
+| `Dockerfile` -> `EXPOSE` | Consta en la imagen; `docker inspect` lo declara | El despliegue no lo conoce sin el compose |
+| `docker-compose.bridge.yml` -> `ports:` | Publica en `0.0.0.0` y `::` | Escucha dentro pero es inalcanzable desde fuera |
+| `scripts/ufw-setup.sh` -> `PROJECT_PORTS` | Abre en el cortafuegos del host (modo host) | En `network_mode: host`, UFW deniega el trafico |
+
+### Conjunto reservado (1.6.0)
+
+9700 9701 9702 9800 9801 9900 9901 8702 8072 8076 8078 8079 8080 8081 8773 8872
+
+### Verificacion
+
+```
+docker port <contenedor> | grep '9700/tcp -> 0.0.0.0:9700'
+docker inspect minivps-base:1.6.0 --format '{{json .Config.ExposedPorts}}' | tr ',' '\n' | grep 9700
+docker exec -d <contenedor> sh -c 'cd /tmp && python3 -m http.server 9800 &'
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9800/     # 200
+```
+
+Y tras `compose down` + `up`: los mismos puertos siguen publicados (T8 de
+`acceptance-lab.sh` lo comprueba en dos puntos distintos del ciclo).
+
+### Trampa del test
+
+`acceptance-lab.sh` escribe un `docker-compose.override.yml` con `ports: !override`.
+Ese operador sustituye la lista entera, asi que si amplias el compose bridge y no
+el override, el test no ve los puertos nuevos y T8 fallaria por el test, no por el
+producto. Mantener ambos en sync.

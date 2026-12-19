@@ -26,7 +26,11 @@ command -v ufw >/dev/null || die "ufw no está instalado"
 # el servicio arrancaba, pero el cortafuegos seguía cerrado y parecía roto.
 # Ahora la marca guarda la versión y se comprueban las reglas una a una.
 CONF_VERSION=2
-CHECK_PORTS="$SSH_PORT 80 443 10000"
+# Puertos de proyectos futuros: se abren siempre, no via UFW_EXTRA_PORTS, para que
+# un despliegue nuevo no dependa de acordarse de declarar la variable. Mismo
+# conjunto que EXPOSE en el Dockerfile y el compose bridge.
+PROJECT_PORTS="9700 9701 9702 9800 9801 9900 9901 8702 8072 8076 8078 8079 8080 8081 8773 8872"
+CHECK_PORTS="$SSH_PORT 80 443 10000 $PROJECT_PORTS"
 
 if [ -f "$MARKER" ]; then
     if [ "$(cat "$MARKER" 2>/dev/null)" = "$CONF_VERSION" ] && \
@@ -71,6 +75,14 @@ else
     ufw allow 10000/tcp comment 'webmin (restringir por IP)' >/dev/null
     log "AVISO: webmin 10000/tcp abierto a cualquiera; fija UFW_ADMIN_IP para restringirlo"
 fi
+
+# ── 3c. Puertos reservados para proyectos futuros ───────────────────────────
+# Se abren en todos los arranques (no dependen de UFW_EXTRA_PORTS): un servicio
+# nuevo debe poder escuchar sin tocar la configuracion del cortafuegos.
+for p in $PROJECT_PORTS; do
+    ufw allow "$p"/tcp comment 'proyecto futuro' >/dev/null
+done
+log "abiertos $(printf '%s ' $PROJECT_PORTS)/tcp para proyectos"
 
 # ── 4. Puertos extra declarados ──────────────────────────────────────────────
 if [ -n "$EXTRA" ]; then
